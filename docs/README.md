@@ -11,6 +11,7 @@ Welcome to the RunOS Node Agent documentation. The Node Agent is a lightweight d
 - **[Logs & Monitoring](logs-monitoring.md)** - Finding and understanding logs
 - **[Troubleshooting](troubleshooting.md)** - Common issues and solutions
 - **[Maintenance](maintenance.md)** - Log rotation and routine maintenance
+- **[needrestart and unattended-upgrades](measurements/needrestart-unattended-upgrades.md)** - Measured service restarts of an unattended security install, and the RunOS restart policy
 
 ## Quick Start
 
