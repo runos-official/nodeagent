@@ -308,8 +308,8 @@ var (
 	// errInstallRunning: an install runs, so upgradeService stays unmasked.
 	errInstallRunning = errors.New(upgradeService + " runs an install, so it stays unmasked until the run ends")
 	// errInstallUnknown: the activity read failed, so RunOS cannot tell
-	// whether an install runs. upgradeService stays unmasked.
-	errInstallUnknown = errors.New("RunOS cannot tell whether " + upgradeService + " runs an install, so it stays unmasked")
+	// whether an install runs.
+	errInstallUnknown = errors.New("RunOS cannot tell whether " + upgradeService + " runs an install")
 	// errUnitsUnreadable: the unit states could not be read before any
 	// change, so nothing changed.
 	errUnitsUnreadable = errors.New("cannot read the automatic package units before the change")
@@ -319,11 +319,11 @@ var (
 )
 
 // unitSnap is the state of one unit before an apply changes it.
-type unitSnap struct{ loadState, activeState string }
+type unitSnap struct{ loadState, activeState, fileState string }
 
-// unitStates reads the load and active state of the five units.
+// unitStates reads the load, active and unit file state of the five units.
 func (n *Node) unitStates(ctx context.Context) (map[string]unitSnap, error) {
-	out, err := n.command(ctx, "systemctl", append([]string{"show", "--property=Id,LoadState,ActiveState"}, units...)...)
+	out, err := n.command(ctx, "systemctl", append([]string{"show", "--property=Id,LoadState,ActiveState,UnitFileState"}, units...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -338,38 +338,25 @@ func (n *Node) unitStates(ctx context.Context) (map[string]unitSnap, error) {
 			}
 		}
 		if id := props["Id"]; id != "" {
-			states[id] = unitSnap{loadState: props["LoadState"], activeState: props["ActiveState"]}
+			states[id] = unitSnap{loadState: props["LoadState"], activeState: props["ActiveState"], fileState: props["UnitFileState"]}
 		}
 	}
 	for _, u := range units {
 		if states[u].loadState == "" {
 			return nil, fmt.Errorf("systemctl show printed no LoadState for %s", u)
 		}
+		if states[u].activeState == "" {
+			return nil, fmt.Errorf("systemctl show printed no ActiveState for %s", u)
+		}
 	}
 	return states, nil
 }
 
-// maskAll stops the two timers and masks the five units. It stops no service,
-// and it never leaves a running install masked, also when a read fails or the
-// request ends (findings 2170 and 2178):
-//
-//   - A run found before the mask is left out of the mask.
-//   - After the mask, maskAll reads the activity again on a context of its
-//     own, also when the mask command failed part way. A run that started in
-//     the window, or a failed read, unmasks upgradeService at once, on that
-//     same context, long before the 90 second masked timeout.
-//
-// With restore set (the first mask of "on" and "off"), an abort for a run or
-// an unknown activity also puts every unit back as maskAll found it: it
-// unmasks the units it masked and starts the timers it stopped. So a
-// retryable reply leaves the node as the attempt found it (findings 2188 and
-// 2190), and the start check finds a managed node again on its next try. The
-// re-mask after a failure passes restore false, because its job is to mask.
-//
-// It returns errInstallRunning or errInstallUnknown (wrapped) when it left
-// upgradeService unmasked, errUnitsUnreadable when nothing changed, and
-// errRestoreFailed when the restore failed; the caller must then change no
-// file.
+// maskAll stops the timers and masks the units. It skips a running install.
+// A second activity check protects an install that starts during the mask.
+// That check and recovery have their own timeouts, even if the request ends.
+// The first mask of on or off restores the prior state on any failure.
+// The re-mask after a policy failure keeps the masks it applies.
 func (n *Node) maskAll(ctx context.Context, restore bool) error {
 	var before map[string]unitSnap
 	if restore {
@@ -380,6 +367,9 @@ func (n *Node) maskAll(ctx context.Context, restore bool) error {
 		before = b
 	}
 	if _, err := n.command(ctx, "systemctl", append([]string{"stop"}, timers...)...); err != nil {
+		if restore {
+			return n.restoreUnits(before, nil, err)
+		}
 		return err
 	}
 	running, err := n.installRunning(ctx)
@@ -390,7 +380,7 @@ func (n *Node) maskAll(ctx context.Context, restore bool) error {
 			cause = fmt.Errorf("%w: %v", errInstallUnknown, err)
 		}
 		if restore {
-			return n.restoreUnits(before, cause)
+			return n.restoreUnits(before, nil, cause)
 		}
 		return cause
 	}
@@ -414,35 +404,46 @@ func (n *Node) maskAll(ctx context.Context, restore bool) error {
 	rctx, cancel := context.WithTimeout(context.Background(), 2*n.timeout())
 	defer cancel()
 	running, err = n.installRunning(rctx)
+	cause := maskErr
+	recoveredUpgrade := false
 	if err != nil || running {
-		cause := errInstallRunning
+		cause = errInstallRunning
 		if err != nil {
 			cause = fmt.Errorf("%w: %v", errInstallUnknown, err)
 		}
-		if _, uerr := n.command(rctx, "systemctl", "unmask", upgradeService); uerr != nil {
-			return fmt.Errorf("%w; %w: the unmask of %s failed: %v", cause, errRestoreFailed, upgradeService, uerr)
+		// Keep an inherited mask when the read fails. If this attempt masked
+		// the service, unmask it before restoring the other units.
+		if !restore || running || before[upgradeService].loadState != "masked" {
+			if _, uerr := n.command(rctx, "systemctl", "unmask", upgradeService); uerr != nil {
+				cause = fmt.Errorf("%w; %w: the unmask of %s failed: %v", cause, errRestoreFailed, upgradeService, uerr)
+			} else {
+				recoveredUpgrade = true
+			}
 		}
-		if restore {
-			return n.restoreUnits(before, cause)
-		}
-		return cause
 	}
-	return maskErr
+	if restore && cause != nil {
+		var unmask []string
+		for _, u := range toMask {
+			if u == upgradeService && recoveredUpgrade {
+				continue
+			}
+			// Plain unmask removes only the persistent mask. A runtime
+			// mask remains in place.
+			if snap := before[u]; snap.loadState != "masked" || snap.fileState == "masked-runtime" {
+				unmask = append(unmask, u)
+			}
+		}
+		return n.restoreUnits(before, unmask, cause)
+	}
+	return cause
 }
 
-// restoreUnits puts the units back as before held them, on a context of its
-// own: it unmasks every unit that was not masked, and starts every timer that
-// was active. It returns cause when the restore worked, and cause joined with
-// errRestoreFailed when it did not.
-func (n *Node) restoreUnits(before map[string]unitSnap, cause error) error {
+// restoreUnits removes the new masks and restarts the timers that were active.
+// It adds errRestoreFailed to the cause if recovery fails.
+func (n *Node) restoreUnits(before map[string]unitSnap, unmask []string, cause error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*n.timeout())
 	defer cancel()
-	var unmask, start []string
-	for _, u := range units {
-		if before[u].loadState != "masked" {
-			unmask = append(unmask, u)
-		}
-	}
+	var start []string
 	for _, t := range timers {
 		if before[t].activeState == "active" {
 			start = append(start, t)
@@ -474,7 +475,7 @@ func (n *Node) maskFailure(code string, err error) Reply {
 	case errors.Is(err, errInstallUnknown), errors.Is(err, errUnitsUnreadable):
 		return n.reply(ResultFailed, failed(ReasonStateUnreadable, "%v; no file changed", err))
 	}
-	return n.reply(ResultFailed, n.remask(failed(code, "%v; no file changed", err)))
+	return n.reply(ResultFailed, failed(code, "%v; no file changed", err))
 }
 
 // remask masks the units again after a failure. It runs on its own timeout,
@@ -554,10 +555,7 @@ func (n *Node) on(ctx context.Context, force bool) Reply {
 // when the file carries an ownership line, and it changes no Ubuntu file.
 func (n *Node) off(ctx context.Context) Reply {
 	if err := n.maskAll(ctx, true); err != nil {
-		if errors.Is(err, errInstallRunning) || errors.Is(err, errInstallUnknown) || errors.Is(err, errUnitsUnreadable) || errors.Is(err, errRestoreFailed) {
-			return n.maskFailure(ReasonMaskFailed, err)
-		}
-		return n.reply(ResultFailed, failed(ReasonMaskFailed, "%v; no file was removed", err))
+		return n.maskFailure(ReasonMaskFailed, err)
 	}
 	r := n.read()
 	if r.State != patchfacts.UnitStateMasked {

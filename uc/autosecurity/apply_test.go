@@ -826,6 +826,137 @@ func sameUnitsBut(t *testing.T, f *fakeNode, before map[string]fakeUnit, skip, w
 	}
 }
 
+func TestFirstMaskAbortRestoresUnits(t *testing.T) {
+	starts := []struct {
+		name string
+		node func(*testing.T) *fakeNode
+	}{
+		{"fresh masked node", newMaskedNode},
+		{"managed node", func(t *testing.T) *fakeNode { return newManagedNode(t, false, false) }},
+		{"masked node with policy files", func(t *testing.T) *fakeNode {
+			f := newManagedNode(t, false, false)
+			for _, u := range f.units {
+				u.load, u.file, u.active = "masked", "masked", "inactive"
+			}
+			return f
+		}},
+	}
+	const incompleteMask = "apt-daily.timer"
+	fault := errors.New("injected systemctl failure")
+	aborts := []struct {
+		name   string
+		reason string
+		inject func(*fakeNode, *Node)
+	}{
+		{"snapshot read fails", ReasonStateUnreadable, func(f *fakeNode, _ *Node) {
+			f.fail["systemctl show --property=Id,LoadState,ActiveState"] = fault
+		}},
+		{"timer stop partly fails", ReasonUnitChangeFailed, func(f *fakeNode, n *Node) {
+			n.Run = func(ctx context.Context, name string, args ...string) (string, error) {
+				if name == "systemctl" && slices.Equal(args, append([]string{"stop"}, timers...)) {
+					f.units[timers[0]].active = "inactive"
+					return "", fault
+				}
+				return f.run(ctx, name, args...)
+			}
+		}},
+		{"activity read fails after timer stop", ReasonStateUnreadable, func(f *fakeNode, _ *Node) {
+			f.afterNth(stopCall, 1, func() { f.fail[activeStateQuery] = fault })
+		}},
+		{"mask partly fails", ReasonUnitChangeFailed, func(f *fakeNode, n *Node) {
+			n.Run = func(ctx context.Context, name string, args ...string) (string, error) {
+				if name == "systemctl" && slices.Equal(args, append([]string{"mask"}, units...)) {
+					if _, err := f.run(ctx, name, "mask", incompleteMask); err != nil {
+						return "", err
+					}
+					return "", fault
+				}
+				return f.run(ctx, name, args...)
+			}
+		}},
+		{"activity read fails after mask", ReasonStateUnreadable, func(f *fakeNode, _ *Node) {
+			f.afterNth(maskCall, 1, func() { f.fail[activeStateQuery] = fault })
+		}},
+		{"install starts during mask", ReasonInstallRunning, func(f *fakeNode, _ *Node) {
+			f.afterNth(maskCall, 1, func() { f.units[upgradeService].active = "active" })
+		}},
+	}
+	for _, direction := range []struct {
+		name    string
+		enabled bool
+		state   string
+	}{
+		{"on", true, patchfacts.UnitStateRunOSManaged},
+		{"off", false, patchfacts.UnitStateMasked},
+	} {
+		for _, start := range starts {
+			t.Run(direction.name+"/"+start.name, func(t *testing.T) {
+				req := Request{Enabled: direction.enabled}
+				assertApplied := func(t *testing.T, f *fakeNode) {
+					t.Helper()
+					r := apply(t, f, req)
+					wantResult(t, r, ResultApplied, "")
+					if r.AutomaticUpdateUnitState != direction.state {
+						t.Errorf("read-back state = %q, want %q", r.AutomaticUpdateUnitState, direction.state)
+					}
+					for _, timer := range timers {
+						u := f.units[timer]
+						if req.Enabled && (u.load != "loaded" || u.file != "enabled" || u.active != "active") {
+							t.Errorf("%s = %+v, want enabled and active", timer, u)
+						}
+					}
+				}
+				t.Run("no abort", func(t *testing.T) { assertApplied(t, start.node(t)) })
+				for _, abort := range aborts {
+					t.Run(abort.name, func(t *testing.T) {
+						f := start.node(t)
+						before := unitSnapshot(f)
+						installStarted := abort.reason == ReasonInstallRunning
+						if installStarted && before[upgradeService].load == "masked" {
+							t.Skip("the upgrade service starts masked, so systemd cannot start it")
+						}
+						n := f.node()
+						abort.inject(f, n)
+						reason := abort.reason
+						if !req.Enabled && reason == ReasonUnitChangeFailed {
+							reason = ReasonMaskFailed
+						}
+						wantResult(t, n.Apply(context.Background(), req), ResultFailed, reason)
+						skip := ""
+						if installStarted {
+							skip = upgradeService
+							if u := f.units[upgradeService]; u.load != "loaded" || u.file != before[upgradeService].file || u.active != "active" {
+								t.Errorf("install unit = %+v, want unmasked and running", u)
+							}
+							f.units[upgradeService].active = "inactive"
+						}
+						sameUnitsBut(t, f, before, skip, "after the abort")
+						noFileChange(t, f, "after the abort")
+						clear(f.fail)
+						assertApplied(t, f)
+					})
+				}
+			})
+		}
+	}
+}
+
+func TestFirstMaskAbortKeepsRuntimeMask(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
+			f := newManagedNode(t, false, false)
+			u := f.units["apt-daily.service"]
+			u.load, u.file, u.runtimeMask = "masked", "masked-runtime", true
+			before := unitSnapshot(f)
+			f.afterNth(maskCall, 1, func() { f.units[upgradeService].active = "active" })
+			wantResult(t, apply(t, f, Request{Enabled: enabled}), ResultFailed, ReasonInstallRunning)
+			sameUnitsBut(t, f, before, upgradeService, "after the abort")
+			runningNotMasked(t, f, "after the abort")
+			noFileChange(t, f, "after the abort")
+		})
+	}
+}
+
 // The mask windows in which an install can start inside an apply: after the
 // timer stop and before the pre-mask check, and during the mask itself.
 var maskWindows = []struct {
@@ -930,13 +1061,18 @@ func TestStartCheckSurvivesAnInstallInEitherMaskWindow(t *testing.T) {
 func TestUnitStatesParsesRealOutput(t *testing.T) {
 	for file, want := range map[string]map[string]unitSnap{
 		"testdata/systemctl_show_units_masked.txt": {
-			"apt-daily.timer": {"masked", "inactive"}, "apt-daily.service": {"masked", "inactive"},
-			"apt-daily-upgrade.timer": {"masked", "inactive"}, "apt-daily-upgrade.service": {"masked", "inactive"},
-			"unattended-upgrades.service": {"masked", "inactive"},
+			"apt-daily.timer":             {loadState: "masked", activeState: "inactive"},
+			"apt-daily.service":           {loadState: "masked", activeState: "inactive"},
+			"apt-daily-upgrade.timer":     {loadState: "masked", activeState: "inactive"},
+			"apt-daily-upgrade.service":   {loadState: "masked", activeState: "inactive"},
+			"unattended-upgrades.service": {loadState: "masked", activeState: "inactive"},
 		},
 		"testdata/systemctl_show_units_managed.txt": {
-			"apt-daily.timer": {"loaded", "active"}, "apt-daily.service": {"loaded", "inactive"},
-			"apt-daily-upgrade.timer": {"loaded", "active"}, "apt-daily-upgrade.service": {"loaded", "inactive"},
+			"apt-daily.timer":             {loadState: "loaded", activeState: "active"},
+			"apt-daily.service":           {loadState: "loaded", activeState: "inactive"},
+			"apt-daily-upgrade.timer":     {loadState: "loaded", activeState: "active"},
+			"apt-daily-upgrade.service":   {loadState: "loaded", activeState: "inactive"},
+			"unattended-upgrades.service": {loadState: "loaded", activeState: "inactive"},
 		},
 	} {
 		raw, err := os.ReadFile(file)

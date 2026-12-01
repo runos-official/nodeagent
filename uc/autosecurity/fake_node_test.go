@@ -38,6 +38,8 @@ type fakeUnit struct {
 	load, file, active string
 	// preset is the unit file state that unmask returns to.
 	preset string
+	// runtimeMask stays in place when systemctl unmask removes a persistent mask.
+	runtimeMask bool
 }
 
 // fakeNode is a node made of files, units and a command log. The apt
@@ -261,7 +263,11 @@ func (f *fakeNode) run(ctx context.Context, name string, args ...string) (string
 	case name == "systemctl" && args[0] == "unmask":
 		for _, unit := range args[1:] {
 			u := f.unit(unit)
-			u.load, u.file = "loaded", u.preset
+			if u.runtimeMask {
+				u.load, u.file = "masked", "masked-runtime"
+			} else {
+				u.load, u.file = "loaded", u.preset
+			}
 		}
 	case name == "systemctl" && args[0] == "enable" && args[1] == "--now":
 		for _, unit := range args[2:] {
