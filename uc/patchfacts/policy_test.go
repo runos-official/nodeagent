@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 // runosPaths are the three RunOS policy paths of contract K1, in the order the
@@ -27,7 +28,8 @@ func policyBody(path string) string {
 	case PathRunOSAutoUpgrades:
 		return "APT::Periodic::Update-Package-Lists \"1\";\nAPT::Periodic::Unattended-Upgrade \"1\";\n"
 	default:
-		return "Unattended-Upgrade::Automatic-Reboot \"false\";\n"
+		// The second line of the file is the kernel exclusion declaration.
+		return KernelExclusionDeclaration(true) + "\n" + "Unattended-Upgrade::Automatic-Reboot \"false\";\n"
 	}
 }
 
@@ -374,7 +376,7 @@ func TestEveryFileCombination(t *testing.T) {
 	}
 }
 
-func deref(p *int) any {
+func deref[T any](p *T) any {
 	if p == nil {
 		return nil
 	}
@@ -524,17 +526,23 @@ type k1Rule struct {
 	always   bool // this agent sends the field on every record
 }
 
-// k1Table is a copy of contract K1 for the fields this agent sends.
+// k1Table is a copy of contract K1 for the fields this agent sends. Since
+// story 547 the agent sends every K1 field.
 var k1Table = map[string]k1Rule{
-	"automaticUpdateUnitState": {kind: "string", values: []string{"masked", "enabled_outside_runos", "runos_managed", "unknown"}, always: true},
-	"autoUpdateCapability":     {kind: "integer", always: true},
-	"autoUpdatePolicyPresent":  {kind: "boolean"},
-	"autoUpdatePolicyVersion":  {kind: "integer", nullable: true, always: true},
+	"automaticUpdateUnitState":      {kind: "string", values: []string{"masked", "enabled_outside_runos", "runos_managed", "unknown"}, always: true},
+	"autoUpdateCapability":          {kind: "integer", always: true},
+	"autoUpdatePolicyPresent":       {kind: "boolean"},
+	"autoUpdatePolicyVersion":       {kind: "integer", nullable: true, always: true},
+	"kernelPackagesExcluded":        {kind: "boolean", nullable: true, always: true},
+	"gpuPresence":                   {kind: "string", values: []string{"present", "absent", "unknown"}, always: true},
+	"lastUnattendedRunAt":           {kind: "time", nullable: true, always: true},
+	"lastUnattendedRunResult":       {kind: "string", values: []string{"succeeded", "failed"}, nullable: true, always: true},
+	"automaticUpdatesBeforeInstall": {kind: "string", values: []string{"masked", "enabled_outside_runos", "runos_managed", "unknown"}, nullable: true, always: true},
 }
 
-// k1LaterFields are the K1 fields of later stories. This agent does not send
-// them yet.
-var k1LaterFields = []string{
+// k1Fields are the eight K1 fields, as the plan header lists them.
+var k1Fields = []string{
+	"autoUpdateCapability", "autoUpdatePolicyPresent", "autoUpdatePolicyVersion",
 	"kernelPackagesExcluded", "gpuPresence", "lastUnattendedRunAt",
 	"lastUnattendedRunResult", "automaticUpdatesBeforeInstall",
 }
@@ -598,12 +606,35 @@ func checkK1JSON(t *testing.T, name string, raw []byte) {
 			if string(v) != "true" && string(v) != "false" {
 				t.Errorf("%s: K1 field %s = %s, want a boolean", name, field, v)
 			}
+		case "time":
+			// The record's times are UTC, RFC 3339, whole seconds.
+			var s string
+			if err := json.Unmarshal(v, &s); err != nil {
+				t.Errorf("%s: K1 field %s = %s, want a time string", name, field, v)
+				continue
+			}
+			if tm, err := time.Parse(time.RFC3339, s); err != nil || !strings.HasSuffix(s, "Z") || tm.Nanosecond() != 0 {
+				t.Errorf("%s: K1 field %s = %q, want a UTC RFC 3339 time in whole seconds", name, field, s)
+			}
 		}
 	}
-	for _, field := range k1LaterFields {
-		if _, ok := fields[field]; ok {
-			t.Errorf("%s: this agent sends %s, which belongs to a later story", name, field)
-		}
+	// The two run fields are set together.
+	if (string(fields["lastUnattendedRunAt"]) == "null") != (string(fields["lastUnattendedRunResult"]) == "null") {
+		t.Errorf("%s: lastUnattendedRunAt = %s and lastUnattendedRunResult = %s, want both null or both set", name, fields["lastUnattendedRunAt"], fields["lastUnattendedRunResult"])
+	}
+}
+
+// The K1 table copy names exactly the eight K1 fields plus the unit state.
+func TestK1TableCoversEveryK1Field(t *testing.T) {
+	want := append([]string{"automaticUpdateUnitState"}, k1Fields...)
+	sort.Strings(want)
+	got := make([]string, 0, len(k1Table))
+	for f := range k1Table {
+		got = append(got, f)
+	}
+	sort.Strings(got)
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("k1Table = %v, want %v", got, want)
 	}
 }
 
@@ -663,9 +694,14 @@ func TestCapabilityIsZeroAndAlwaysSent(t *testing.T) {
 	}
 }
 
-// T6. The golden record of a managed node pins the JSON shape.
+// T6. The golden record of a managed node pins the JSON shape. Since story
+// 547 the node also carries the captured unattended-upgrades log and a state
+// file from its install, so the golden pins every K1 field with a value.
 func TestRunOSManagedNodeFixture(t *testing.T) {
-	rec := collect(t, managedNode(t))
+	node := managedNode(t)
+	node.files[pathUnattendedLog] = fixture(t, "unattended_upgrades.log")
+	node.files[PathAutomaticUpdatesBeforeInstall] = beforeInstallFile(UnitStateEnabledOutsideRunOS)
+	rec := collect(t, node)
 	got, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		t.Fatalf("marshal: %v", err)

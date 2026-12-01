@@ -45,6 +45,11 @@
   "autoUpdateCapability": 0,
   "autoUpdatePolicyPresent": true,
   "autoUpdatePolicyVersion": 1,
+  "kernelPackagesExcluded": true,
+  "gpuPresence": "absent",
+  "lastUnattendedRunAt": "2026-12-01T04:20:46Z",
+  "lastUnattendedRunResult": "succeeded",
+  "automaticUpdatesBeforeInstall": "enabled_outside_runos",
   "heldPackages": [
     {
       "name": "kubeadm",

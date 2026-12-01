@@ -45,6 +45,11 @@
   "autoUpdateCapability": 0,
   "autoUpdatePolicyPresent": false,
   "autoUpdatePolicyVersion": null,
+  "kernelPackagesExcluded": null,
+  "gpuPresence": "absent",
+  "lastUnattendedRunAt": null,
+  "lastUnattendedRunResult": null,
+  "automaticUpdatesBeforeInstall": null,
   "heldPackages": [
     {
       "name": "kubeadm",

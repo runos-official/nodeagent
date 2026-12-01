@@ -128,6 +128,7 @@ type policyFile struct {
 	kind   policyFileKind
 	format int    // set when the ownership line parsed
 	detail string // why the file is unreadable or unmarked
+	body   []byte // every byte after the first newline, set when the file is valid
 }
 
 // marked reports whether the file carries a parsed ownership line.
@@ -168,7 +169,7 @@ func classifyPolicyFile(path string, b []byte) policyFile {
 	if hex.EncodeToString(sum[:]) != mark.Digest {
 		return policyFile{path: path, kind: policyModified, format: mark.Format}
 	}
-	return policyFile{path: path, kind: policyValid, format: mark.Format}
+	return policyFile{path: path, kind: policyValid, format: mark.Format, body: body}
 }
 
 // policyFields fills autoUpdatePolicyPresent and autoUpdatePolicyVersion from
@@ -209,3 +210,69 @@ func policyFields(rec *Record, files []policyFile) {
 }
 
 func boolPtr(b bool) *bool { return &b }
+
+// kernelDeclarationPrefix starts the declaration line of the apt policy file.
+const kernelDeclarationPrefix = "// runos-policy kernel-packages-excluded="
+
+// KernelExclusionDeclaration builds the declaration line that says whether the
+// RunOS apt policy file keeps kernel and GPU driver packages out of automatic
+// installs. The writer puts it as the SECOND line of
+// PathRunOSUnattendedUpgrades, directly after the ownership line, so the digest
+// of the ownership line covers it. The result carries no line break.
+//
+// The collector reports this declaration and does not parse the package
+// exclusion list itself. The writer must render the declaration and the list
+// from one input, and must test that the two agree.
+func KernelExclusionDeclaration(excluded bool) string {
+	return kernelDeclarationPrefix + strconv.FormatBool(excluded)
+}
+
+// ParseKernelExclusionDeclaration reads a declaration line without its line
+// break. It accepts only a line that KernelExclusionDeclaration can produce.
+func ParseKernelExclusionDeclaration(line string) (bool, error) {
+	switch line {
+	case KernelExclusionDeclaration(true):
+		return true, nil
+	case KernelExclusionDeclaration(false):
+		return false, nil
+	}
+	return false, fmt.Errorf("the line %q is not a kernel exclusion declaration", line)
+}
+
+// kernelPackagesExcluded fills kernelPackagesExcluded from the apt policy file.
+// The value is reported only from a valid file. No file gives null with no
+// field error: RunOS has not written a policy. Any other state gives null and a
+// field error, because RunOS cannot trust the declaration of a file it cannot
+// verify.
+func kernelPackagesExcluded(rec *Record, files []policyFile) {
+	const field = "kernelPackagesExcluded"
+	for _, f := range files {
+		if f.path != PathRunOSUnattendedUpgrades {
+			continue
+		}
+		switch f.kind {
+		case policyAbsent:
+			return
+		case policyValid:
+			line := f.body
+			if i := bytes.IndexByte(line, '\n'); i >= 0 {
+				line = line[:i]
+			}
+			v, err := ParseKernelExclusionDeclaration(string(line))
+			if err != nil {
+				rec.noteFieldError(field, fmt.Sprintf("%s: the second line is not the kernel exclusion declaration: %v", f.path, err))
+				return
+			}
+			rec.KernelPackagesExcluded = boolPtr(v)
+		case policyModified:
+			rec.noteFieldError(field, fmt.Sprintf("%s: the content does not match the digest of its ownership line", f.path))
+		case policyUnsupported:
+			rec.noteFieldError(field, fmt.Sprintf("%s: the policy format %d is not format %d", f.path, f.format, PolicyFormat))
+		case policyUnmarked:
+			rec.noteFieldError(field, fmt.Sprintf("%s: %s", f.path, f.detail))
+		case policyUnreadable:
+			rec.noteFieldError(field, fmt.Sprintf("cannot read %s: %s", f.path, f.detail))
+		}
+		return
+	}
+}

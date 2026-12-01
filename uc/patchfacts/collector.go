@@ -119,6 +119,9 @@ func (c *Collector) Collect(opts Options) (Record, error) {
 	}
 
 	c.collectLastPackageRun(&rec)
+	c.collectLastUnattendedRun(&rec)
+	c.collectGPUPresence(&rec)
+	c.collectBeforeInstall(&rec)
 
 	// A whole second is the resolution the record needs, and it keeps the
 	// RFC 3339 text the same length for every node.
@@ -257,6 +260,7 @@ func (c *Collector) collectUnitState(rec *Record) {
 		files = append(files, c.readPolicyFile(path))
 	}
 	policyFields(rec, files)
+	kernelPackagesExcluded(rec, files)
 
 	states := make([]unitState, 0, len(automaticUpdateUnits))
 	for _, unit := range automaticUpdateUnits {

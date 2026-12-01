@@ -151,7 +151,21 @@ const (
 	// metadata refresh, on the node's own clock, whoever ran it, and it does
 	// not depend on the masked apt-daily timer.
 	pathUpdateSuccessStamp = "/var/lib/apt/periodic/update-success-stamp"
+
+	// pathPCIDevices lists the PCI devices of the node. The GPU probe reads the
+	// class and vendor file of each device below it (gpu.go).
+	pathPCIDevices = "/sys/bus/pci/devices"
+
+	// pathUnattendedLog is the log of the unattended-upgrade program. Its
+	// logrotate file rotates it monthly with compress and no delaycompress, so
+	// the newest rotated file is the .1.gz beside it (unattended.go).
+	pathUnattendedLog        = "/var/log/unattended-upgrades/unattended-upgrades.log"
+	pathUnattendedLogRotated = "/var/log/unattended-upgrades/unattended-upgrades.log.1.gz"
 )
+
+// The collector also reads PathAutomaticUpdatesBeforeInstall
+// (beforeinstall.go), the state file that `runos install` writes once. The
+// collector never writes it.
 
 // The three RunOS policy paths of contract K1. Only RunOS writes a file at
 // these paths, and every such file starts with the ownership line of

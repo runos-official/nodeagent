@@ -53,11 +53,47 @@ Nothing else was edited.
 | --- | --- |
 | `apt_periodic_cases.txt` | 50 cases. Each case gives the apt drop-ins, the real `apt-config dump APT::Periodic` output for them, and two decisions of apt's own periodic script in dash: one with no upgrade stamp, one with an upgrade stamp 30 days old. The decisions come from the script's own lines: the `APT::Periodic::Enable` check and the `check_stamp` function, cut from `/usr/lib/apt/apt.systemd.daily` with no edit. `aborted` means dash ended the script with an error before it reached unattended-upgrade. The 2.7.14 script of Ubuntu 24.04 is byte-identical to the 2.6.2 script (compared with diff against the upstream tag). Some values hold a tab, a carriage return, a form feed or a vertical tab on purpose. |
 
+## Captured in a Debian 12 container, unattended-upgrades 2.9.1+nmu3, on 2026-12-01
+
+Ubuntu 24.04 ships unattended-upgrades 2.9.1+nmu4ubuntu1. Its program,
+`/usr/bin/unattended-upgrade`, is byte-identical to the program of Debian's
+2.9.1+nmu3 (compared with diff after unpacking both packages). The log format,
+the messages and the logrotate file below are therefore those of Ubuntu 24.04.
+The origins named in the "Allowed origins" lines are Debian's.
+
+| File | What it is |
+| --- | --- |
+| `unattended_upgrades.log` | `/var/log/unattended-upgrades/unattended-upgrades.log` after eight real runs of the real program, in this order: a dry run with 29 waiting security updates (lines 1-11); a run while another process held `/var/lib/dpkg/lock-frontend` (12-15); a run whose dpkg step failed, forced with a `DPkg::Pre-Invoke {"/bin/false";}` drop-in (16-55); an invocation while another process held the program's own shutdown lock (56); a `--download-only` run (57-62); a run that installed the 29 updates (63-71); two runs that found nothing to install (72-78, 79-85). The tests cut the file at these run boundaries. The file names no host, address or account, and nothing was edited. |
+| `unattended_upgrades_de.log` | the same log file after one more real run with `LANGUAGE=de`, kept to the seven lines of that run. The run found nothing to install. Every message the program translates is in German, so the reader finds no start line it knows. Nothing was edited. |
+
+What the program source says about the log, read from 2.9.1:
+
+- `logging.basicConfig(format='%(asctime)s %(levelname)s %(message)s')`: a local
+  time with milliseconds after a comma, then the level, then the message. A
+  message with a line break continues on lines with no time.
+- The program logs no end line for a run. A run starts with `Starting
+  unattended upgrades script`. Its outcome lines are `All upgrades installed`,
+  `No packages found that can be upgraded unattended and no pending
+  auto-removals`, any ERROR or CRITICAL line, and the WARNING `Package <name>
+  has conffile prompt and needs to be upgraded manually`, which the program
+  counts as an unsuccessful run.
+- `Lock file is already taken, exiting` comes from a new invocation before any
+  start line.
+- A dry run logs `Option --dry-run given, *not* performing real actions` and
+  then also `All upgrades installed`.
+- The messages are translated with gettext. `Lock file is already taken,
+  exiting`, the dry-run line and `Skipping update check: today is ...` are not.
+- `/etc/logrotate.d/unattended-upgrades`: monthly, rotate 6, compress, no
+  delaycompress. The newest rotated file is `unattended-upgrades.log.1.gz`. The
+  tests build their rotated files with gzip from cuts of the captured log.
+
 ## Not captured
 
 | File | What it is |
 | --- | --- |
 | `contractd_apt_mark_showhold.txt` | the hold list of the objective's Contract D, written in `apt-mark showhold`'s own format. No node holds that whole set yet, so it could not be captured. It is what a node will report once the install holds come back, and it is the fixture that proves a held security update drops out of the count. |
-| `degraded_node_record.json` | not an input. It is the record the collector produces for a degraded node, kept as the shared fixture that the store, the carrier and the read endpoint of this objective all use. Since v1.10.0 it carries `autoUpdateCapability`, `autoUpdatePolicyPresent` and `autoUpdatePolicyVersion`. Regenerate it with `UPDATE_GOLDEN=1 go test ./uc/patchfacts/`. |
-| `runos_managed_node_record.json` | not an input. It is the record the collector produces for the captured node with its automatic units enabled and three RunOS policy files in place, each with a valid ownership line over a small invented body. It pins the JSON of a `runos_managed` node. Regenerate it with `UPDATE_GOLDEN=1 go test ./uc/patchfacts/`. |
-| `lock_held_slow_pass_record.json` | not an input. It is the shared record for a slow pass that skips refresh because a package lock is held. The readable metadata age and count remain values, without a field error. Since v1.10.0 it carries the same three automatic update fields. Regenerate it with `UPDATE_GOLDEN=1 go test ./uc/patchfacts/`. |
+| `degraded_node_record.json` | not an input. It is the record the collector produces for a degraded node, kept as the shared fixture that the store, the carrier and the read endpoint of this objective all use. Since v1.10.0 it carries all eight K1 fields. Regenerate it with `UPDATE_GOLDEN=1 go test ./uc/patchfacts/`. |
+| `runos_managed_node_record.json` | not an input. It is the record the collector produces for the captured node with its automatic units enabled and three RunOS policy files in place, each with a valid ownership line over a small invented body. The apt policy body starts with the kernel exclusion declaration `true`. The node also carries the captured unattended-upgrades log and a state file that says `enabled_outside_runos` before the install. It pins the JSON of a `runos_managed` node with every K1 field set. Regenerate it with `UPDATE_GOLDEN=1 go test ./uc/patchfacts/`. |
+| the PCI device trees | not captured. No capture read `/sys`. Each test device carries the class and vendor values that the public PCI ID list names for that part. The captured node gets a host bridge and a network device, the tree of a node with no GPU. |
+| the source-only log cases in `k1_fields_test.go` | not captured. Each message is copied from the 2.9.1 program source; the lines around it are built for the test. The conffile prompt and a traceback are among them. |
+| `lock_held_slow_pass_record.json` | not an input. It is the shared record for a slow pass that skips refresh because a package lock is held. The readable metadata age and count remain values, without a field error. Since v1.10.0 it carries the same eight K1 fields. Regenerate it with `UPDATE_GOLDEN=1 go test ./uc/patchfacts/`. |
