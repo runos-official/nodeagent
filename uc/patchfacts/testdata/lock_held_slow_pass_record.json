@@ -42,6 +42,9 @@
   "lastPackageRunAt": "2026-11-02T21:50:16Z",
   "bootTime": "2026-11-03T10:15:29Z",
   "automaticUpdateUnitState": "masked",
+  "autoUpdateCapability": 0,
+  "autoUpdatePolicyPresent": false,
+  "autoUpdatePolicyVersion": null,
   "heldPackages": [
     {
       "name": "kubeadm",

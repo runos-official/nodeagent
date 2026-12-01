@@ -153,6 +153,20 @@ const (
 	pathUpdateSuccessStamp = "/var/lib/apt/periodic/update-success-stamp"
 )
 
+// The three RunOS policy paths of contract K1. Only RunOS writes a file at
+// these paths, and every such file starts with the ownership line of
+// policy.go. The collector only reads them. They are exported because the
+// story that writes them uses the same names.
+const (
+	PathRunOSUnattendedUpgrades = "/etc/apt/apt.conf.d/52runos-unattended-upgrades"
+	PathRunOSAutoUpgrades       = "/etc/apt/apt.conf.d/21runos-auto-upgrades"
+	PathRunOSNeedrestart        = "/etc/needrestart/conf.d/50-runos.conf"
+)
+
+// RunOSPolicyPaths are the three RunOS policy paths, in the order the
+// collector reads them and names them in a field error.
+var RunOSPolicyPaths = []string{PathRunOSUnattendedUpgrades, PathRunOSAutoUpgrades, PathRunOSNeedrestart}
+
 // lockPaths are the package manager locks the collector probes before it
 // refreshes the metadata. apt and dpkg both take these with fcntl record
 // locks, so the probe asks fcntl and not flock: the two lock kinds do not see

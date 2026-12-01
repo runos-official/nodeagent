@@ -64,44 +64,126 @@ func parseUnitState(out string) (unitState, error) {
 	return st, nil
 }
 
-// decideUnitState reduces the unit states and the apt periodic settings to one
-// member of the three-member enum.
+// The reason codes of an unknown automatic update state. Each one starts the
+// fieldErrors entry for automaticUpdateUnitState, followed by ": " and one
+// sentence that names the path or the unit.
+const (
+	reasonPolicyUnreadable        = "runos_policy_unreadable"
+	reasonPolicyUnmarked          = "runos_policy_unmarked"
+	reasonPolicyIncomplete        = "runos_policy_incomplete"
+	reasonPolicyModified          = "runos_policy_modified"
+	reasonPolicyFormatUnsupported = "runos_policy_format_unsupported"
+	reasonPolicyUnitsNotEnabled   = "runos_policy_units_not_enabled"
+	reasonPolicyPeriodicOff       = "runos_policy_periodic_off"
+	reasonUnitsInstallNothing     = "units_install_nothing"
+)
+
+// upgradeTimer is the unit that starts the automatic install. A RunOS managed
+// node must have it enabled.
+const upgradeTimer = "apt-daily-upgrade.timer"
+
+// decideUnitState reduces the unit states, the apt periodic settings and the
+// three RunOS policy files to one of the four states of contract K1. For an
+// unknown result it also returns the reason: a reason code, ": ", and one
+// sentence. A known result returns an empty reason.
 //
-// BOTH READS ARE NEEDED, and a measurement shows why. On both RunOS nodes read
-// for this story, every automatic unit was masked while the apt periodic
-// settings still carried Ubuntu's defaults, Update-Package-Lists "1" and
-// Unattended-Upgrade "1". Reading only the settings would call such a node
-// enabled outside RunOS, which is wrong: nothing runs. Reading only the units
-// would call a node with an enabled timer and every periodic setting at zero
-// enabled outside RunOS, which is also wrong: that node installs nothing.
+// BOTH THE UNITS AND THE SETTINGS ARE NEEDED, and a measurement shows why. On
+// both RunOS nodes read for objective 108, every automatic unit was masked
+// while the apt periodic settings still carried Ubuntu's defaults,
+// Update-Package-Lists "1" and Unattended-Upgrade "1". Reading only the
+// settings would call such a node enabled outside RunOS, which is wrong:
+// nothing runs. Reading only the units would call a node with an enabled timer
+// and every periodic setting at zero enabled outside RunOS, which is also
+// wrong: that node installs nothing.
 //
-// So the rule is: every unit masked gives masked. Otherwise a unit systemd
-// would act on, together with a periodic setting that would install, gives
-// enabled outside RunOS. Anything else gives unknown, because a loaded unit
-// whose settings install nothing is not a state this enum has a word for, and
-// a guess there would read as a fact.
-func decideUnitState(states []unitState, periodic map[string]string) string {
+// THE FILES DECIDE OWNERSHIP (header H2). Without them a node that RunOS
+// enabled reads enabled outside RunOS, and RunOS then leaves it alone for good.
+//
+// The rules run in this order, and the first match wins:
+//
+//  1. Every unit masked: masked, whatever files exist.
+//  2. A RunOS path that is unreadable, holds a file with no ownership line,
+//     or is missing while another holds a file; a changed file; or a format
+//     this agent does not know: unknown, with that reason.
+//  3. Three valid files, no unit masked, the upgrade timer enabled, and
+//     periodic settings that install: runos_managed. Three valid files and
+//     any other unit or settings state: unknown, with that reason.
+//  4. No file at any RunOS path, a unit that can run, and periodic settings
+//     that install: enabled_outside_runos.
+//  5. No file at any RunOS path, and rule 4 does not match: unknown.
+//
+// A file at a RunOS path with no ownership line is unknown and NEVER enabled
+// outside RunOS, because that state locks RunOS out of the node.
+// runos_managed comes from rule 3 alone.
+func decideUnitState(states []unitState, periodic map[string]string, files []policyFile) (string, string) {
 	if len(states) == 0 {
-		return UnitStateUnknown
+		return UnitStateUnknown, reasonUnitsInstallNothing + ": no automatic package unit was read"
 	}
 
 	allMasked := true
 	anyCouldRun := false
+	var maskedUnits []string
+	timerEnabled := false
 	for _, st := range states {
-		if !st.masked() {
+		if st.masked() {
+			maskedUnits = append(maskedUnits, st.id)
+		} else {
 			allMasked = false
 		}
 		if st.couldRun() {
 			anyCouldRun = true
 		}
+		if st.id == upgradeTimer && !st.masked() {
+			switch st.unitFileState {
+			case "enabled", "enabled-runtime":
+				timerEnabled = true
+			}
+		}
 	}
 	if allMasked {
-		return UnitStateMasked
+		return UnitStateMasked, ""
 	}
+
+	byKind := map[policyFileKind][]string{}
+	for _, f := range files {
+		byKind[f.kind] = append(byKind[f.kind], f.path)
+	}
+	existing := len(files) - len(byKind[policyAbsent])
+	switch {
+	case len(byKind[policyUnreadable]) > 0:
+		var parts []string
+		for _, f := range files {
+			if f.kind == policyUnreadable {
+				parts = append(parts, fmt.Sprintf("%s (%s)", f.path, f.detail))
+			}
+		}
+		return UnitStateUnknown, reasonPolicyUnreadable + ": cannot read the RunOS policy file " + strings.Join(parts, "; ")
+	case len(byKind[policyUnmarked]) > 0:
+		return UnitStateUnknown, reasonPolicyUnmarked + ": a file at the RunOS policy path " + strings.Join(byKind[policyUnmarked], ", ") + " carries no RunOS ownership line"
+	case existing > 0 && existing < len(files):
+		return UnitStateUnknown, reasonPolicyIncomplete + ": the RunOS policy file " + strings.Join(byKind[policyAbsent], ", ") + " is missing while another RunOS policy file exists"
+	case len(byKind[policyModified]) > 0:
+		return UnitStateUnknown, reasonPolicyModified + ": the content of the RunOS policy file " + strings.Join(byKind[policyModified], ", ") + " does not match the digest in its ownership line"
+	case len(byKind[policyUnsupported]) > 0:
+		return UnitStateUnknown, reasonPolicyFormatUnsupported + fmt.Sprintf(": the RunOS policy file %s carries a format this agent does not know (it knows format %d)", strings.Join(byKind[policyUnsupported], ", "), PolicyFormat)
+	case existing > 0:
+		// Every RunOS policy file is valid.
+		if len(maskedUnits) > 0 {
+			return UnitStateUnknown, reasonPolicyUnitsNotEnabled + ": the RunOS policy files are in place, and the unit " + strings.Join(maskedUnits, ", ") + " is masked"
+		}
+		if !timerEnabled {
+			return UnitStateUnknown, reasonPolicyUnitsNotEnabled + ": the RunOS policy files are in place, and the unit " + upgradeTimer + " is not enabled"
+		}
+		if !periodicWouldInstall(periodic) {
+			return UnitStateUnknown, reasonPolicyPeriodicOff + ": the RunOS policy files are in place, and the effective APT::Periodic::Enable or APT::Periodic::Unattended-Upgrade setting installs nothing"
+		}
+		return UnitStateRunOSManaged, ""
+	}
+
 	if anyCouldRun && periodicWouldInstall(periodic) {
-		return UnitStateEnabledOutsideRunOS
+		return UnitStateEnabledOutsideRunOS, ""
 	}
-	return UnitStateUnknown
+	return UnitStateUnknown, reasonUnitsInstallNothing + ": no RunOS policy file exists, and no automatic package unit both runs and has periodic settings that install"
 }
 
 // periodicWouldInstall reports whether the apt periodic settings would make the

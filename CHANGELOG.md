@@ -7,6 +7,13 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The release pipeline extracts the section matching the pushed tag (`## vX.Y.Z`)
 as the GitHub release notes, so every released version needs a section here.
 
+## v1.10.0
+
+### Added
+
+- The node patch facts record can report the automatic update state `runos_managed`, and it carries three new fields: `autoUpdateCapability` (an integer, always sent, 0 in this version), `autoUpdatePolicyPresent` (a boolean, omitted when a RunOS policy path cannot be read and no ownership line was found) and `autoUpdatePolicyVersion` (an integer or null). The state now rests on three RunOS policy files as well as on the units: `/etc/apt/apt.conf.d/52runos-unattended-upgrades`, `/etc/apt/apt.conf.d/21runos-auto-upgrades` and `/etc/needrestart/conf.d/50-runos.conf`. Each file starts with an ownership line, `<comment> runos-managed automatic-security-updates format=<N> sha256=<digest of the rest of the file>`. Every unit masked still reads `masked`. Three intact files, no masked unit, an enabled `apt-daily-upgrade.timer` and periodic settings that install read `runos_managed`. A running unit with installing periodic settings and no file at any RunOS path reads `enabled_outside_runos`. Every other mix reads `unknown`, and `fieldErrors.automaticUpdateUnitState` now starts with a reason code: `runos_policy_unreadable`, `runos_policy_unmarked`, `runos_policy_incomplete`, `runos_policy_modified`, `runos_policy_format_unsupported`, `runos_policy_units_not_enabled`, `runos_policy_periodic_off` or `units_install_nothing`. Before, a node with RunOS policy files read `enabled_outside_runos`, and RunOS would then have left it alone for good. This version writes no policy file, so no node reports `runos_managed` yet.
+- Release order: this agent sends the three new fields in every record. Nodeward and Conductor refuse a record with an unknown field, and the agent then drops the whole record. Nodeward and Conductor must accept the new state and the three fields in an environment before this agent reaches that environment.
+
 ## v1.9.1
 
 ### Fixed

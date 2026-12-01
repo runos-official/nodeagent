@@ -54,6 +54,7 @@ type fakeNode struct {
 	lockErr    error
 
 	files    map[string]string
+	fileErrs map[string]error
 	modTimes map[string]time.Time
 	dirs     map[string][]fakeDirEntry
 
@@ -105,6 +106,9 @@ func (n *fakeNode) collector() *Collector {
 			return n.dispatch(name, args)
 		},
 		readFile: func(path string) ([]byte, error) {
+			if err, ok := n.fileErrs[path]; ok {
+				return nil, err
+			}
 			body, ok := n.files[path]
 			if !ok {
 				return nil, notExist(path)
