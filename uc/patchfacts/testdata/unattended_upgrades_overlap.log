@@ -1,0 +1,10 @@
+2026-12-01 04:38:49,737 INFO Checking if system is running on battery is skipped. Please install powermgmt-base package to check power status and skip installing updates when the system is running on battery.
+2026-12-01 04:38:49,737 INFO Checking if connection is metered is skipped. Please install python3-gi package to detect metered connections and skip downloading updates.
+2026-12-01 04:38:49,737 INFO Starting unattended upgrades script
+2026-12-01 04:38:49,737 INFO Allowed origins are: origin=Debian,codename=bookworm,label=Debian, origin=Debian,codename=bookworm,label=Debian-Security, origin=Debian,codename=bookworm-security,label=Debian-Security
+2026-12-01 04:38:49,737 INFO Initial blacklist: 
+2026-12-01 04:38:49,737 INFO Initial whitelist (not strict): 
+2026-12-01 04:38:50,385 INFO Packages that will be upgraded: patch
+2026-12-01 04:38:50,386 INFO Writing dpkg log to /var/log/unattended-upgrades/unattended-upgrades-dpkg.log
+2026-12-01 04:38:52,743 ERROR Lock file is already taken, exiting
+2026-12-01 04:39:14,987 INFO All upgrades installed

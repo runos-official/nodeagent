@@ -72,6 +72,8 @@ log lines automatically when stdout is not a terminal.`,
   # Re-run only the Kubernetes phase (VPN already up):
   sudo runos install k8s`,
 	Args: cobra.NoArgs,
+	// PreRun records the automatic update state before anything changes it.
+	PreRun: recordStateBeforeInstall,
 	// RunE (not Run) so a failed install propagates a non-zero exit code to the
 	// installer script instead of silently exiting 0.
 	RunE: func(cmd *cobra.Command, args []string) error {

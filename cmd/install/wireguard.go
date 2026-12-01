@@ -20,6 +20,8 @@ successful 'runos register'.`,
 	Example: `  # Install WireGuard and sync peers only:
   sudo runos install wireguard`,
 	Args: cobra.NoArgs,
+	// PreRun records the automatic update state before anything changes it.
+	PreRun: recordStateBeforeInstall,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		defer agentstream.MarkNodePatchFactsAfterInstall()
 		// Install Wireguard

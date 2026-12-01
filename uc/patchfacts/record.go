@@ -148,6 +148,31 @@ type Record struct {
 	// null when no file carries one, or when the files disagree.
 	AutoUpdatePolicyVersion *int `json:"autoUpdatePolicyVersion"`
 
+	// KernelPackagesExcluded is the kernel exclusion declaration of a valid
+	// RunOS apt policy file (policy.go). It is null when no such file exists,
+	// and null with a field error when the file exists but is not valid or
+	// carries no declaration.
+	KernelPackagesExcluded *bool `json:"kernelPackagesExcluded"`
+
+	// GPUPresence is GPUPresent, GPUAbsent or GPUUnknown, from the PCI probe
+	// of gpu.go. It is never null; unknown carries a field error.
+	GPUPresence string `json:"gpuPresence"`
+
+	// LastUnattendedRunAt is when the newest finished run of the
+	// unattended-upgrade program ended, from its own log (unattended.go), in
+	// UTC and whole seconds. It and LastUnattendedRunResult are null together:
+	// with no field error when the program has finished no run, with one on
+	// lastUnattendedRunAt when the log cannot be read.
+	LastUnattendedRunAt *time.Time `json:"lastUnattendedRunAt"`
+
+	// LastUnattendedRunResult is RunSucceeded or RunFailed for that run.
+	LastUnattendedRunResult *string `json:"lastUnattendedRunResult"`
+
+	// AutomaticUpdatesBeforeInstall is the automatic update state that
+	// `runos install` recorded before it changed the node
+	// (beforeinstall.go). It is null when no install recorded one.
+	AutomaticUpdatesBeforeInstall *string `json:"automaticUpdatesBeforeInstall"`
+
 	// HeldPackages are the packages held with apt-mark hold, with the version
 	// each is held at, sorted by name.
 	HeldPackages []HeldPackage `json:"heldPackages"`

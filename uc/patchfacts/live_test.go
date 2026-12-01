@@ -79,3 +79,41 @@ func TestLiveNodeAgainstTheDistributionCounter(t *testing.T) {
 		*rec.SecurityUpdateCount, theirSecurity, len(rec.HeldPackages))
 	t.Logf("collector security names: %s", strings.Join(rec.SecurityUpdatePackages, " "))
 }
+
+// TestLiveRecordBeforeInstall runs the pre-install record on the machine it is
+// on, into a temporary folder, then reads the file back with the collector's
+// reader. It is skipped unless PATCHFACTS_LIVE=1. It writes nothing outside
+// the temporary folder.
+func TestLiveRecordBeforeInstall(t *testing.T) {
+	if os.Getenv("PATCHFACTS_LIVE") != "1" {
+		t.Skip("set PATCHFACTS_LIVE=1 to run the pre-install record against the machine it is on")
+	}
+	path := t.TempDir() + "/automatic-updates-before-install.json"
+	c := New()
+	outcome, err := c.recordBeforeInstall(path, nil, "live-test")
+	if err != nil {
+		t.Fatalf("recordBeforeInstall: %v", err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	t.Logf("outcome %s, file:\n%s", outcome, body)
+
+	reader := New()
+	reader.readFile = func(p string) ([]byte, error) {
+		if p == PathAutomaticUpdatesBeforeInstall {
+			return body, nil
+		}
+		return os.ReadFile(p)
+	}
+	var rec Record
+	reader.collectBeforeInstall(&rec)
+	if rec.AutomaticUpdatesBeforeInstall == nil {
+		t.Fatalf("the reader did not read the written file: %v", rec.FieldErrors)
+	}
+	t.Logf("automaticUpdatesBeforeInstall = %s", *rec.AutomaticUpdatesBeforeInstall)
+	if again, err := c.recordBeforeInstall(path, nil, "live-test"); err != nil || again != BeforeInstallAlreadyRecorded {
+		t.Errorf("second record = %v, %v, want already recorded", again, err)
+	}
+}
