@@ -268,7 +268,11 @@ replaces it.
 
 **On.** The agent stops the two timers and masks the five units. It writes the
 three files, each through a temporary file and a rename. It reads the merged
-apt configuration with `apt-config dump` and checks every setting above. A
+apt configuration with `apt-config dump` and checks every setting above. It
+reads each list the way unattended-upgrade reads it: every child of
+`Allowed-Origins`, `Origins-Pattern` and `Package-Blacklist`, also a named
+child such as `Unattended-Upgrade::Allowed-Origins::extra "..."`, is an
+entry. A value on an origin key itself also fails the check. A
 later apt file of the node owner can override a RunOS setting; the agent then
 refuses with `effective_config_mismatch` and names the setting. Only then does
 the agent unmask the five units and enable the two timers. It reads the node
@@ -285,8 +289,10 @@ sends its value again later. A stop would interrupt dpkg. A mask would too:
 a masked unit loads as `/dev/null`, so systemd gives the running install the
 default start timeout of 90 seconds and then stops it. Removing the needrestart
 drop-in during a run would let the rest of the run restart the RunOS services.
-A failure part way leaves the five units masked, except a unit that runs an
-install. `runos uninstall` runs "off" before it removes the node.
+When the agent cannot read whether an install runs, it changes no file and
+answers `state_unreadable`. A failure part way leaves the five units masked,
+except `apt-daily-upgrade.service` when it runs an install or when the agent
+cannot tell. `runos uninstall` runs "off" before it removes the node.
 
 **Refusals and failures.** A node whose units somebody enabled outside RunOS
 is refused (`refused_set_outside_runos`) and nothing on it changes. A failure
@@ -301,7 +307,8 @@ changed).
 **GPU status.** At each start, on a node with the policy on, the agent probes
 the PCI devices again. When the kernel exclusion that follows from the probe
 and the stored forced value differs from the file, the agent writes the policy
-again.
+again. When an install runs at that moment, the agent tries again each minute,
+for at most six hours.
 
 **Restarted services.** needrestart still restarts other services after a
 library update, for example systemd-resolved and systemd-networkd. A patched

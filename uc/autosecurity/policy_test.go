@@ -2,6 +2,7 @@ package autosecurity
 
 import (
 	"bufio"
+	"encoding/json"
 	"os"
 	"regexp"
 	"slices"
@@ -341,7 +342,31 @@ func TestCheckEffective(t *testing.T) {
 		{"an automatic reboot", strings.Replace(good, `Unattended-Upgrade::Automatic-Reboot "false";`, `Unattended-Upgrade::Automatic-Reboot "true";`, 1), true, "Unattended-Upgrade::Automatic-Reboot"},
 		{"mail", strings.Replace(good, `Unattended-Upgrade::Mail "";`, `Unattended-Upgrade::Mail "root";`, 1), true, "Unattended-Upgrade::Mail"},
 		{"an empty dump", "", true, "Unattended-Upgrade::Allowed-Origins"},
+		// Findings 2169 and 2177: apt reads every direct child of a list key,
+		// named or indexed, as a list item.
+		{"a named origin child", good + `Unattended-Upgrade::Allowed-Origins::updates "${distro_id}:${distro_codename}-updates";` + "\n", true, "Unattended-Upgrade::Allowed-Origins"},
+		{"an indexed origin pattern child", good + `Unattended-Upgrade::Origins-Pattern "";` + "\n" + `Unattended-Upgrade::Origins-Pattern::0 "origin=Ubuntu,archive=noble-updates";` + "\n", true, "Unattended-Upgrade::Origins-Pattern"},
+		{"a named origin pattern child", good + `Unattended-Upgrade::Origins-Pattern::custom "origin=Ubuntu,archive=noble-updates";` + "\n", true, "Unattended-Upgrade::Origins-Pattern"},
+		{"a child below a named origin child", good + `Unattended-Upgrade::Allowed-Origins::x "";` + "\n" + `Unattended-Upgrade::Allowed-Origins::x::y "deep";` + "\n", true, "Unattended-Upgrade::Allowed-Origins"},
+		// A scalar on an origin key is not read by unattended-upgrade 2.9.1
+		// (measured), and the check refuses it anyway: RunOS never writes one.
+		{"a scalar origin", strings.Replace(good, `Unattended-Upgrade::Allowed-Origins "";`, `Unattended-Upgrade::Allowed-Origins "${distro_id}:${distro_codename}-updates";`, 1), true, "Unattended-Upgrade::Allowed-Origins"},
+		{"a scalar origin pattern", good + `Unattended-Upgrade::Origins-Pattern "origin=Ubuntu,archive=noble-updates";` + "\n", true, "Unattended-Upgrade::Origins-Pattern"},
 	}
+	// Legitimate forms still pass: an extra exclusion of the node owner as a
+	// named child, a required pattern that arrives as a named child, and a
+	// scalar on the exclusion list, which apt's list reader ignores.
+	for name, dump := range map[string]string{
+		"an owner exclusion as a named child": good + `Unattended-Upgrade::Package-Blacklist::mine "mypackage$";` + "\n",
+		"a required pattern as a named child": strings.Replace(good, `Unattended-Upgrade::Package-Blacklist:: "kubeadm$";`, `Unattended-Upgrade::Package-Blacklist::k "kubeadm$";`, 1),
+		"a scalar on the exclusion list":      strings.Replace(good, `Unattended-Upgrade::Package-Blacklist "";`, `Unattended-Upgrade::Package-Blacklist "foo";`, 1),
+		"the origin keys in another case":     strings.ReplaceAll(good, "Allowed-Origins", "allowed-origins"),
+	} {
+		if err := CheckEffective(dump, true); err != nil {
+			t.Errorf("%s: the check refused a legitimate configuration: %v", name, err)
+		}
+	}
+
 	for _, tc := range bad {
 		t.Run(tc.name, func(t *testing.T) {
 			err := CheckEffective(tc.dump, tc.exclude)
@@ -352,5 +377,47 @@ func TestCheckEffective(t *testing.T) {
 				t.Errorf("error %q does not name %s", err, tc.setting)
 			}
 		})
+	}
+}
+
+// Findings 2169 and 2177: the list that the check reads equals the list that
+// unattended-upgrade reads (python-apt apt_pkg.config.value_list), on real
+// apt-config dumps of every list form, captured on a lab node with
+// unattended-upgrades 2.9.1+nmu4ubuntu1 and python3-apt 2.7.7ubuntu5.3.
+func TestListsMatchAptValueList(t *testing.T) {
+	raw, err := os.ReadFile("testdata/apt_config_list_forms.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sections := strings.Split(string(raw), "===== ")[1:]
+	if len(sections) < 7 {
+		t.Fatalf("the capture has %d sections, want 7", len(sections))
+	}
+	for _, sec := range sections {
+		name, body, _ := strings.Cut(sec, "\n")
+		var dump []string
+		want := map[string][]string{}
+		for _, line := range strings.Split(body, "\n") {
+			if rest, ok := strings.CutPrefix(line, "#value_list "); ok {
+				key, list, _ := strings.Cut(rest, " ")
+				var v []string
+				if err := json.Unmarshal([]byte(list), &v); err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				want[key] = v
+				continue
+			}
+			dump = append(dump, line)
+		}
+		d := parseAptDump(strings.Join(dump, "\n"))
+		for key, w := range want {
+			got := d.list(key)
+			if len(got) == 0 && len(w) == 0 {
+				continue
+			}
+			if !slices.Equal(got, w) {
+				t.Errorf("%s: list(%s) = %q, apt value_list = %q", name, key, got, w)
+			}
+		}
 	}
 }

@@ -57,6 +57,7 @@ type fakeNode struct {
 	// failWrite and failRemove make a write or remove of the path fail.
 	failWrite  map[string]error
 	failRemove map[string]error
+	lstatErr   map[string]error
 	// unitStateAfterEnable overrides the unit file state that enable sets.
 	unitStateAfterEnable string
 	// after runs a hook after the command whose recorded call text is the
@@ -170,6 +171,9 @@ func (i fakeInfo) IsDir() bool        { return false }
 func (i fakeInfo) Sys() any           { return nil }
 
 func (f *fakeNode) lstat(path string) (fs.FileInfo, error) {
+	if err := f.lstatErr[path]; err != nil {
+		return nil, err
+	}
 	if f.symlinks[path] {
 		return fakeInfo{name: path, link: true}, nil
 	}
@@ -200,11 +204,15 @@ func (f *fakeNode) remove(path string) error {
 	return nil
 }
 
-func (f *fakeNode) run(_ context.Context, name string, args ...string) (string, error) {
+func (f *fakeNode) run(ctx context.Context, name string, args ...string) (string, error) {
 	argv := strings.Join(append([]string{name}, args...), " ")
 	isShow := name == "systemctl" && len(args) > 0 && args[0] == "show"
 	if !isShow {
 		f.calls = append(f.calls, "run "+argv)
+	}
+	// A real command started on an ended context fails at once.
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	for prefix, err := range f.fail {
 		if strings.HasPrefix(argv, prefix) {

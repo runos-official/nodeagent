@@ -21,16 +21,16 @@ const (
 // aptFalse are the values that apt's FindB reads as false.
 var aptFalse = map[string]bool{"false": true, "no": true, "off": true, "0": true, "without": true, "disable": true}
 
-// aptDump is the output of `apt-config dump`: one scalar per key, and one list
-// per key whose items print as `Key:: "value";`. Keys match without regard
-// to letter case, as apt matches them.
+// aptDump is the output of `apt-config dump`: one line per configuration
+// node, `Key "value";`, in tree order. Keys match without regard to letter
+// case, as apt matches them.
 type aptDump struct {
-	scalars map[string]string
-	lists   map[string][]string
+	keys   []string // lower-case keys, in dump order
+	values []string
 }
 
 func parseAptDump(out string) aptDump {
-	d := aptDump{scalars: map[string]string{}, lists: map[string][]string{}}
+	var d aptDump
 	for _, raw := range strings.Split(out, "\n") {
 		line := strings.TrimSuffix(strings.TrimSpace(raw), ";")
 		key, value, ok := strings.Cut(line, " ")
@@ -41,22 +41,42 @@ func parseAptDump(out string) aptDump {
 		if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
 			value = value[1 : len(value)-1]
 		}
-		if item, isList := strings.CutSuffix(key, "::"); isList {
-			k := strings.ToLower(item)
-			d.lists[k] = append(d.lists[k], value)
-			continue
-		}
-		d.scalars[strings.ToLower(key)] = value
+		d.keys = append(d.keys, strings.ToLower(key))
+		d.values = append(d.values, value)
 	}
 	return d
 }
 
+// scalar is the value of the node key itself.
 func (d aptDump) scalar(key string) (string, bool) {
-	v, ok := d.scalars[strings.ToLower(key)]
-	return v, ok
+	k := strings.ToLower(key)
+	for i, dk := range d.keys {
+		if dk == k {
+			return d.values[i], true
+		}
+	}
+	return "", false
 }
 
-func (d aptDump) list(key string) []string { return d.lists[strings.ToLower(key)] }
+// list is what unattended-upgrade reads for a list key: python-apt
+// apt_pkg.config.value_list, which returns the value of EVERY direct child
+// of the key, anonymous (`Key:: "v"`), named (`Key::name "v"`) or indexed
+// (`Key::0 "v"`), also the empty value of a child that has children of its
+// own. It ignores a value on the key itself. Measured on a lab node with
+// python3-apt 2.7.7ubuntu5.3; TestListsMatchAptValueList holds the captures
+// (findings 2169 and 2177).
+func (d aptDump) list(key string) []string {
+	prefix := strings.ToLower(key) + "::"
+	var out []string
+	for i, dk := range d.keys {
+		tag, ok := strings.CutPrefix(dk, prefix)
+		if !ok || strings.Contains(tag, "::") {
+			continue
+		}
+		out = append(out, d.values[i])
+	}
+	return out
+}
 
 // CheckEffective checks the merged apt configuration that apt-config prints
 // against the RunOS policy. It returns an error that names the first setting
@@ -71,6 +91,14 @@ func CheckEffective(dump string, excluded bool) error {
 	}
 	if p := d.list(keyOriginsPattern); len(p) > 0 {
 		return fmt.Errorf("%s holds %s, want it empty", keyOriginsPattern, describe(p))
+	}
+	// unattended-upgrade 2.9.1 ignores a value on the list key itself, and
+	// RunOS never writes one. Another reader may not ignore it, so a
+	// non-empty value on either origin key fails the check.
+	for _, k := range []string{keyAllowedOrigins, keyOriginsPattern} {
+		if v, _ := d.scalar(k); v != "" {
+			return fmt.Errorf("%s carries the value %q on the key itself, want none", k, v)
+		}
 	}
 	have := d.list(keyBlacklist)
 	var missing []string

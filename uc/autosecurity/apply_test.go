@@ -3,6 +3,7 @@ package autosecurity
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -615,5 +616,188 @@ func TestStatusChangesNothing(t *testing.T) {
 	}
 	if s.AutoUpdatePolicyVersion == nil || *s.AutoUpdatePolicyVersion != patchfacts.PolicyFormat {
 		t.Errorf("policy version = %v", s.AutoUpdatePolicyVersion)
+	}
+}
+
+const (
+	unmaskUpgradeCall = "run systemctl unmask apt-daily-upgrade.service"
+	activeStateQuery  = "systemctl show --property=ActiveState"
+)
+
+// afterNth runs hook after the nth call (1-based) whose text is call.
+func (f *fakeNode) afterNth(call string, nth int, hook func()) {
+	if f.after == nil {
+		f.after = map[string]func(){}
+	}
+	count := 0
+	f.after[call] = func() {
+		count++
+		if count == nth {
+			hook()
+		}
+	}
+}
+
+// noFileChange fails when a RunOS file was written or removed.
+func noFileChange(t *testing.T, f *fakeNode, what string) {
+	t.Helper()
+	if f.index("write ") >= 0 || f.index("remove ") >= 0 {
+		t.Errorf("%s: a file changed: %v", what, f.calls)
+	}
+}
+
+// runningNotMasked fails when the upgrade service runs and is masked.
+func runningNotMasked(t *testing.T, f *fakeNode, what string) {
+	t.Helper()
+	u := f.units["apt-daily-upgrade.service"]
+	if u.load == "masked" && u.active != "inactive" {
+		t.Errorf("%s: the running install is left masked: %+v", what, u)
+	}
+}
+
+// Findings 2170 and 2178: a run that starts after the pre-mask check, while
+// the mask runs, is unmasked at once, and on and off change no file.
+func TestRunStartingDuringTheMaskIsUnmasked(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		f := newManagedNode(t, false, false)
+		f.afterNth(maskCall, 1, func() { f.units["apt-daily-upgrade.service"].active = "active" })
+		r := apply(t, f, Request{Enabled: enabled})
+		wantResult(t, r, ResultFailed, ReasonInstallRunning)
+		if f.index(unmaskUpgradeCall) < 0 {
+			t.Errorf("enabled=%t: the running install was not unmasked: %v", enabled, f.calls)
+		}
+		runningNotMasked(t, f, fmt.Sprintf("enabled=%t", enabled))
+		noFileChange(t, f, fmt.Sprintf("enabled=%t", enabled))
+	}
+}
+
+// Findings 2170 and 2178: when the post-mask activity read fails, nothing is
+// known about a run, so on and off change no file, and the upgrade service
+// is unmasked in case a run started.
+func TestPostMaskReadErrorChangesNoFile(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		f := newManagedNode(t, false, false)
+		f.afterNth(maskCall, 1, func() {
+			f.units["apt-daily-upgrade.service"].active = "active"
+			f.fail[activeStateQuery] = errors.New("Failed to connect to bus")
+		})
+		r := apply(t, f, Request{Enabled: enabled})
+		wantResult(t, r, ResultFailed, ReasonStateUnreadable)
+		if f.index(unmaskUpgradeCall) < 0 {
+			t.Errorf("enabled=%t: the upgrade service was not unmasked: %v", enabled, f.calls)
+		}
+		runningNotMasked(t, f, fmt.Sprintf("enabled=%t", enabled))
+		noFileChange(t, f, fmt.Sprintf("enabled=%t", enabled))
+	}
+}
+
+// Finding 2170: a request whose context ends during the mask still checks for
+// a run and unmasks it, on a context of its own.
+func TestCancelledRequestStillUnmasksARun(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		f := newManagedNode(t, false, false)
+		ctx, cancel := context.WithCancel(context.Background())
+		f.afterNth(maskCall, 1, func() {
+			cancel()
+			f.units["apt-daily-upgrade.service"].active = "active"
+		})
+		r := f.node().Apply(ctx, Request{Enabled: enabled})
+		cancel()
+		wantResult(t, r, ResultFailed, ReasonInstallRunning)
+		if f.index(unmaskUpgradeCall) < 0 {
+			t.Errorf("enabled=%t: the running install was not unmasked after the cancel: %v", enabled, f.calls)
+		}
+		runningNotMasked(t, f, fmt.Sprintf("enabled=%t", enabled))
+		noFileChange(t, f, fmt.Sprintf("enabled=%t", enabled))
+	}
+}
+
+// Finding 2170: the rollback after a failure follows the same rules, for a
+// run that starts during the re-mask and for a failed read after it.
+func TestRollbackNeverLeavesARunMasked(t *testing.T) {
+	t.Run("a run starts during the re-mask", func(t *testing.T) {
+		f := newMaskedNode(t)
+		f.fail["apt-config dump Unattended-Upgrade"] = errors.New("exit status 100")
+		f.afterNth(maskCall, 2, func() { f.units["apt-daily-upgrade.service"].active = "active" })
+		r := apply(t, f, Request{Enabled: true})
+		wantResult(t, r, ResultFailed, ReasonEffectiveConfigMismatch)
+		if !strings.Contains(r.Reason, "apt-daily-upgrade.service") {
+			t.Errorf("reason %q does not say that the install stays unmasked", r.Reason)
+		}
+		runningNotMasked(t, f, "rollback")
+	})
+	t.Run("the read after the re-mask fails", func(t *testing.T) {
+		f := newMaskedNode(t)
+		f.fail["apt-config dump Unattended-Upgrade"] = errors.New("exit status 100")
+		f.afterNth(maskCall, 2, func() {
+			f.units["apt-daily-upgrade.service"].active = "active"
+			f.fail[activeStateQuery] = errors.New("Failed to connect to bus")
+		})
+		r := apply(t, f, Request{Enabled: true})
+		wantResult(t, r, ResultFailed, ReasonEffectiveConfigMismatch)
+		runningNotMasked(t, f, "rollback")
+		if f.index(unmaskUpgradeCall) < 0 {
+			t.Errorf("the upgrade service was not unmasked: %v", f.calls)
+		}
+	})
+}
+
+// Finding 2172: a start check that meets a running install changes nothing
+// and says the caller should try again; after the run it rewrites the policy.
+func TestStartCheckDeferredByARunningInstall(t *testing.T) {
+	f := newManagedNode(t, false, false)
+	f.gpu = patchfacts.GPUPresent
+	f.units["apt-daily-upgrade.service"].active = "activating"
+	changed, r := f.node().StartCheck(context.Background())
+	if changed {
+		t.Error("the start check reported a change during a run")
+	}
+	if !r.Retryable() {
+		t.Errorf("reply %+v is not retryable", r)
+	}
+	if got := f.changes(); len(got) != 0 {
+		t.Errorf("the node changed during the run: %v", got)
+	}
+
+	f.units["apt-daily-upgrade.service"].active = "inactive"
+	changed, r = f.node().StartCheck(context.Background())
+	if !changed {
+		t.Fatal("the start check did not rewrite after the run")
+	}
+	wantResult(t, r, ResultApplied, "")
+	if r.KernelPackagesExcluded == nil || !*r.KernelPackagesExcluded {
+		t.Errorf("kernelPackagesExcluded = %v, want true", r.KernelPackagesExcluded)
+	}
+	if d, _ := patchfacts.ParseKernelExclusionDeclaration(strings.Split(string(f.files[patchfacts.PathRunOSUnattendedUpgrades]), "\n")[1]); !d {
+		t.Error("the declaration on the node still says not excluded")
+	}
+}
+
+// Retryable is true only for a failure that changed nothing and can pass
+// later.
+func TestReplyRetryable(t *testing.T) {
+	for reply, want := range map[Reply]bool{
+		{Result: ResultFailed, Reason: ReasonInstallRunning + ": x"}:   true,
+		{Result: ResultFailed, Reason: ReasonBusy + ": x"}:             true,
+		{Result: ResultFailed, Reason: ReasonReadbackMismatch + ": x"}: false,
+		{Result: ResultApplied}:                                        false,
+		{Result: ResultRefused}:                                        false,
+	} {
+		if got := reply.Retryable(); got != want {
+			t.Errorf("%+v: Retryable = %t, want %t", reply, got, want)
+		}
+	}
+}
+
+// The same fail-open kind as findings 2170 and 2178: a target path whose type
+// cannot be read is not written, and the units end masked.
+func TestUnreadableTargetIsNotWritten(t *testing.T) {
+	f := newMaskedNode(t)
+	f.lstatErr = map[string]error{patchfacts.PathRunOSNeedrestart: errors.New("permission denied")}
+	r := apply(t, f, Request{Enabled: true})
+	wantResult(t, r, ResultFailed, ReasonWriteFailed)
+	noFileChange(t, f, "unreadable target")
+	if !f.unitsMasked() {
+		t.Error("the units are not masked")
 	}
 }

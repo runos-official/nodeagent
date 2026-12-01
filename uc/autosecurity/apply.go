@@ -303,23 +303,35 @@ func (n *Node) applyLocked(ctx context.Context, req Request) Reply {
 	return n.off(ctx)
 }
 
-// errInstallRunning says that maskAll left upgradeService unmasked, because
-// an install runs in it.
-var errInstallRunning = errors.New(upgradeService + " runs an install, so it stays unmasked until the run ends")
+// The two maskAll errors after which no file may change.
+var (
+	// errInstallRunning: an install runs, so upgradeService stays unmasked.
+	errInstallRunning = errors.New(upgradeService + " runs an install, so it stays unmasked until the run ends")
+	// errInstallUnknown: the activity read failed, so RunOS cannot tell
+	// whether an install runs. upgradeService stays unmasked.
+	errInstallUnknown = errors.New("RunOS cannot tell whether " + upgradeService + " runs an install, so it stays unmasked")
+)
 
 // maskAll stops the two timers and masks the five units. It stops no service,
-// and it never leaves a running install masked: a run that the timers or the
-// unmask started is left out of the mask, and a run that started between the
-// check and the mask is unmasked at once, long before its 90 second masked
-// timeout. In both cases it masks the other units and returns
-// errInstallRunning.
+// and it never leaves a running install masked, also when a read fails or the
+// request ends (findings 2170 and 2178):
+//
+//   - A run found before the mask is left out of the mask.
+//   - After the mask, maskAll reads the activity again on a context of its
+//     own, also when the mask command failed part way. A run that started in
+//     the window, or a failed read, unmasks upgradeService at once, on that
+//     same context, long before the 90 second masked timeout.
+//
+// It returns errInstallRunning or errInstallUnknown (wrapped) when it left
+// upgradeService unmasked; the caller must then change no file.
 func (n *Node) maskAll(ctx context.Context) error {
 	if _, err := n.command(ctx, "systemctl", append([]string{"stop"}, timers...)...); err != nil {
 		return err
 	}
 	running, err := n.installRunning(ctx)
 	if err != nil {
-		return err
+		// Nothing is masked yet.
+		return fmt.Errorf("%w: %v", errInstallUnknown, err)
 	}
 	toMask := units
 	if running {
@@ -330,25 +342,39 @@ func (n *Node) maskAll(ctx context.Context) error {
 			}
 		}
 	}
-	if _, err := n.command(ctx, "systemctl", append([]string{"mask"}, toMask...)...); err != nil {
-		return err
-	}
+	_, maskErr := n.command(ctx, "systemctl", append([]string{"mask"}, toMask...)...)
 	if running {
-		return errInstallRunning
-	}
-	if running, err = n.installRunning(ctx); err == nil && running {
-		if _, err := n.command(ctx, "systemctl", "unmask", upgradeService); err != nil {
-			return fmt.Errorf("%w; the unmask of the running install failed: %v", errInstallRunning, err)
+		if maskErr != nil {
+			return fmt.Errorf("%w; the mask of the other units failed: %v", errInstallRunning, maskErr)
 		}
 		return errInstallRunning
 	}
-	return nil
+
+	rctx, cancel := context.WithTimeout(context.Background(), 2*n.timeout())
+	defer cancel()
+	running, err = n.installRunning(rctx)
+	if err != nil || running {
+		result := errInstallRunning
+		if err != nil {
+			result = fmt.Errorf("%w: %v", errInstallUnknown, err)
+		}
+		if _, uerr := n.command(rctx, "systemctl", "unmask", upgradeService); uerr != nil {
+			return fmt.Errorf("%w; the unmask of %s failed: %v", result, upgradeService, uerr)
+		}
+		return result
+	}
+	return maskErr
 }
 
-// maskFailure is the reply of a maskAll error before any file changed.
+// maskFailure is the reply of a maskAll error before any file changed. After
+// errInstallRunning or errInstallUnknown it does not mask again, because a
+// mask could kill the run.
 func (n *Node) maskFailure(code string, err error) Reply {
-	if errors.Is(err, errInstallRunning) {
-		return n.reply(ResultFailed, failed(ReasonInstallRunning, "%v; the other units are masked and no file changed", err))
+	switch {
+	case errors.Is(err, errInstallRunning):
+		return n.reply(ResultFailed, failed(ReasonInstallRunning, "%v; no file changed", err))
+	case errors.Is(err, errInstallUnknown):
+		return n.reply(ResultFailed, failed(ReasonStateUnreadable, "%v; no file changed", err))
 	}
 	return n.reply(ResultFailed, n.remask(failed(code, "%v; no file changed", err)))
 }
@@ -383,7 +409,12 @@ func (n *Node) on(ctx context.Context, force bool) Reply {
 	}
 
 	for _, path := range patchfacts.RunOSPolicyPaths {
-		if info, err := n.Lstat(path); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		info, err := n.Lstat(path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return n.reply(ResultFailed, n.remask(failed(ReasonWriteFailed, "cannot read the type of %s: %v; no file changed", path, err)))
+		case info.Mode()&fs.ModeSymlink != 0:
 			return n.reply(ResultFailed, n.remask(failed(ReasonWriteFailed, "%s is a symbolic link, and RunOS writes only a regular file there", path)))
 		}
 	}
@@ -425,7 +456,7 @@ func (n *Node) on(ctx context.Context, force bool) Reply {
 // when the file carries an ownership line, and it changes no Ubuntu file.
 func (n *Node) off(ctx context.Context) Reply {
 	if err := n.maskAll(ctx); err != nil {
-		if errors.Is(err, errInstallRunning) {
+		if errors.Is(err, errInstallRunning) || errors.Is(err, errInstallUnknown) {
 			return n.maskFailure(ReasonMaskFailed, err)
 		}
 		return n.reply(ResultFailed, failed(ReasonMaskFailed, "%v; no file was removed", err))
@@ -549,10 +580,13 @@ func forcedFromBody(body []byte) bool {
 	return storedForce(append([]byte("\n"), body...))
 }
 
-// StartCheck runs once at agent start. On a managed node it probes the GPU
-// again, and it runs "on" with the stored forced value when the exclusion
-// that follows differs from the declared one. In every other state it does
-// nothing. It reports whether it ran "on", and that reply.
+// StartCheck runs at agent start. On a managed node it probes the GPU again,
+// and it runs "on" with the stored forced value when the exclusion that
+// follows differs from the declared one. In every other state it does
+// nothing. It reports whether "on" ran and changed the node, and the reply.
+// A reply that is Retryable changed nothing: the caller runs the check again
+// later, because no other path repairs the exclusion of a node that stays
+// runos_managed.
 func (n *Node) StartCheck(ctx context.Context) (bool, Reply) {
 	if r := n.read(); r.State != patchfacts.UnitStateRunOSManaged {
 		return false, Reply{AutomaticUpdateUnitState: r.State, KernelPackagesExcluded: r.KernelPackagesExcluded}
@@ -573,7 +607,12 @@ func (n *Node) StartCheck(ctx context.Context) (bool, Reply) {
 	if r.KernelPackagesExcluded != nil && *r.KernelPackagesExcluded == want {
 		return false, Reply{Result: ResultApplied, AutomaticUpdateUnitState: r.State, KernelPackagesExcluded: r.KernelPackagesExcluded}
 	}
-	return true, n.applyLocked(ctx, Request{Enabled: true, ForceKernelExclusion: forced})
+	reply := n.applyLocked(ctx, Request{Enabled: true, ForceKernelExclusion: forced})
+	if reply.Retryable() {
+		// Nothing changed. The caller tries again later (finding 2172).
+		return false, reply
+	}
+	return true, reply
 }
 
 func boolText(b *bool) string {
@@ -589,4 +628,15 @@ func firstLine(s string) string {
 		return s[:i]
 	}
 	return s
+}
+
+// Retryable reports whether the reply is a failure that changed nothing and
+// can pass later: an install ran (install_running) or another change held
+// the lock (busy).
+func (r Reply) Retryable() bool {
+	if r.Result != ResultFailed {
+		return false
+	}
+	code, _, _ := strings.Cut(r.Reason, ":")
+	return code == ReasonInstallRunning || code == ReasonBusy
 }
