@@ -233,8 +233,9 @@ install. The agent reads it from the log of the `unattended-upgrade` program,
 `/var/log/unattended-upgrades/unattended-upgrades.log`. When that file is
 missing or holds no finished run, the agent reads the newest rotated file,
 `unattended-upgrades.log.1.gz`. The agent never writes either file. It
-recognises the English messages of the program only; on a node with another
-system language, the report says that the result is unknown.
+recognises the English messages of the program only. When the newest lines of
+the log are in another language, the report says that the result is unknown
+rather than show an older run.
 
 `runos install` writes one small state file before it changes the node:
 `/var/lib/runos/automatic-updates-before-install.json`. The file keeps the

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -173,9 +174,8 @@ func (c *Collector) collectBeforeInstall(rec *Record) {
 		rec.noteFieldError(field, fmt.Sprintf("%s holds %d bytes, above the %d byte limit", PathAutomaticUpdatesBeforeInstall, len(b), maxBeforeInstallFileSize))
 		return
 	}
-	var st beforeInstallState
-	dec := json.NewDecoder(bytes.NewReader(b))
-	if err := dec.Decode(&st); err != nil {
+	st, err := decodeBeforeInstallState(b)
+	if err != nil {
 		rec.noteFieldError(field, fmt.Sprintf("%s is not a state file: %v", PathAutomaticUpdatesBeforeInstall, err))
 		return
 	}
@@ -186,4 +186,22 @@ func (c *Collector) collectBeforeInstall(rec *Record) {
 	default:
 		rec.noteFieldError(field, fmt.Sprintf("%s holds the state %q, which is not one of the four automatic update states", PathAutomaticUpdatesBeforeInstall, st.State))
 	}
+}
+
+// decodeBeforeInstallState reads the state file as exactly one JSON document.
+// White space may follow the document; any other content, a second JSON value
+// included, makes the file damaged.
+func decodeBeforeInstallState(b []byte) (beforeInstallState, error) {
+	var st beforeInstallState
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if err := dec.Decode(&st); err != nil {
+		return beforeInstallState{}, err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		if err == nil {
+			err = errors.New("a second JSON value follows the document")
+		}
+		return beforeInstallState{}, fmt.Errorf("content follows the JSON document: %v", err)
+	}
+	return st, nil
 }

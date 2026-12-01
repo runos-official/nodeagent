@@ -64,6 +64,8 @@ The origins named in the "Allowed origins" lines are Debian's.
 | File | What it is |
 | --- | --- |
 | `unattended_upgrades.log` | `/var/log/unattended-upgrades/unattended-upgrades.log` after eight real runs of the real program, in this order: a dry run with 29 waiting security updates (lines 1-11); a run while another process held `/var/lib/dpkg/lock-frontend` (12-15); a run whose dpkg step failed, forced with a `DPkg::Pre-Invoke {"/bin/false";}` drop-in (16-55); an invocation while another process held the program's own shutdown lock (56); a `--download-only` run (57-62); a run that installed the 29 updates (63-71); two runs that found nothing to install (72-78, 79-85). The tests cut the file at these run boundaries. The file names no host, address or account, and nothing was edited. |
+| `unattended_upgrades_overlap.log` | ten lines of the same log file from one more pair of real runs. Run A installed one package (`patch`, downgraded beforehand so that a security update was waiting) behind a `DPkg::Pre-Invoke {"/bin/sleep 12";}` drop-in. A second invocation started while A held the program's lock, and its refusal (`Lock file is already taken, exiting`) sits between A's lines. A then succeeded. Nothing was edited. |
+| `unattended_upgrades_en_then_de.log` | lines 79-92 of the same log file: a real English run that found nothing to install, followed by the real `LANGUAGE=de` run. Nothing was edited. |
 | `unattended_upgrades_de.log` | the same log file after one more real run with `LANGUAGE=de`, kept to the seven lines of that run. The run found nothing to install. Every message the program translates is in German, so the reader finds no start line it knows. Nothing was edited. |
 
 What the program source says about the log, read from 2.9.1:
@@ -81,8 +83,16 @@ What the program source says about the log, read from 2.9.1:
   start line.
 - A dry run logs `Option --dry-run given, *not* performing real actions` and
   then also `All upgrades installed`.
+- `Lock file is already taken, exiting` comes from a second invocation. The
+  program takes this lock in `main()` before `run()` logs the start line, and
+  holds it for the whole run, so the refusal can sit inside the lines of the
+  run that holds the lock.
 - The messages are translated with gettext. `Lock file is already taken,
   exiting`, the dry-run line and `Skipping update check: today is ...` are not.
+- These messages are the same in 2.8ubuntu1 (Ubuntu 22.04) and 2.12ubuntu9
+  (Ubuntu 26.04). `uc/patchfacts/unattended_messages.go` lists every message
+  that the three versions log at INFO or above, extracted from the three
+  program files with Python's ast module.
 - `/etc/logrotate.d/unattended-upgrades`: monthly, rotate 6, compress, no
   delaycompress. The newest rotated file is `unattended-upgrades.log.1.gz`. The
   tests build their rotated files with gzip from cuts of the captured log.

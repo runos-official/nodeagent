@@ -1,0 +1,14 @@
+2026-12-01 04:20:45,776 INFO Checking if system is running on battery is skipped. Please install powermgmt-base package to check power status and skip installing updates when the system is running on battery.
+2026-12-01 04:20:45,776 INFO Checking if connection is metered is skipped. Please install python3-gi package to detect metered connections and skip downloading updates.
+2026-12-01 04:20:45,776 INFO Starting unattended upgrades script
+2026-12-01 04:20:45,776 INFO Allowed origins are: origin=Debian,codename=bookworm,label=Debian, origin=Debian,codename=bookworm,label=Debian-Security, origin=Debian,codename=bookworm-security,label=Debian-Security
+2026-12-01 04:20:45,776 INFO Initial blacklist: 
+2026-12-01 04:20:45,776 INFO Initial whitelist (not strict): 
+2026-12-01 04:20:46,273 INFO No packages found that can be upgraded unattended and no pending auto-removals
+2026-12-01 04:27:09,983 INFO Die Prüfung, ob das System mit Akkustrom läuft, wurde übersprungen. Bitte installieren Sie das Paket »powermgmt-base«, um den Stromstatus zu überprüfen und die Installation von Aktualisierungen zu überspringen, wenn das System mit Akkustrom läuft.
+2026-12-01 04:27:09,983 INFO Die Prüfung, ob die Verbindung volumenbegrenzt ist wurde übersprungen. Bitte installieren Sie das Paket »python3-gi«, um volumenbegrenzte Verbindungen zu erkennen und das Herunterladen von Aktualisierungen zu überspringen.
+2026-12-01 04:27:09,983 INFO Skript für automatische Systemaktualisierung wird gestartet
+2026-12-01 04:27:09,984 INFO Erlaubte Ursprünge sind: origin=Debian,codename=bookworm,label=Debian, origin=Debian,codename=bookworm,label=Debian-Security, origin=Debian,codename=bookworm-security,label=Debian-Security
+2026-12-01 04:27:09,984 INFO Anfangsnegativliste: 
+2026-12-01 04:27:09,984 INFO Initial whitelist (not strict): 
+2026-12-01 04:27:10,441 INFO Es wurden keine Pakete gefunden, von denen eine automatische Systemaktualisierung durchgeführt werden kann und kein ausstehendes automatisches Entfernen.

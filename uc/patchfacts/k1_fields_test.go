@@ -283,7 +283,16 @@ func TestLastUnattendedRunEdges(t *testing.T) {
 			// LANGUAGE=de that found nothing to install.
 			name:    "a log in another language",
 			live:    strPtr(fixture(t, "unattended_upgrades_de.log")),
-			errHint: "no recognised start line",
+			errHint: "does not recognise",
+		},
+		{
+			// Finding 2122. A real English run that found nothing, then a real
+			// run with LANGUAGE=de, cut from one captured log. The German run is
+			// the latest invocation and the reader cannot classify it, so it
+			// must not report the older English run as the last one.
+			name:    "an English run followed by a translated run",
+			live:    strPtr(fixture(t, "unattended_upgrades_en_then_de.log")),
+			errHint: "line 8",
 		},
 	}
 	for _, tc := range cases {
@@ -365,7 +374,7 @@ func TestLastUnattendedRunSourceOnlyCases(t *testing.T) {
 			name: "the next invocation's first lines do not move the time of a run",
 			log: start +
 				"2026-12-01 06:00:09,000 INFO All upgrades installed\n" +
-				"2026-12-02 06:00:00,000 INFO Checking if system is running on battery is skipped.\n",
+				"2026-12-02 06:00:00,000 INFO Checking if system is running on battery is skipped. Please install powermgmt-base package to check power status and skip installing updates when the system is running on battery.\n",
 			at: utc("2026-12-01T06:00:09Z"), result: succeeded,
 		},
 		{
@@ -385,7 +394,7 @@ func TestLastUnattendedRunSourceOnlyCases(t *testing.T) {
 		{
 			name: "lines before the first start line are not a run",
 			log: "2026-12-01 05:00:00,000 INFO Skipping update check: today is 2,Tue,Tuesday but patch days are 6\n" +
-				"2026-12-01 05:00:01,000 ERROR something before any start line\n",
+				"2026-12-01 05:00:01,000 WARNING Could not figure out development release: no data\n",
 		},
 	}
 	for _, tc := range cases {
@@ -398,6 +407,152 @@ func TestLastUnattendedRunSourceOnlyCases(t *testing.T) {
 				t.Errorf("field error = %q, want none", fe)
 			}
 		})
+	}
+}
+
+// Findings 2120 and 2122. The program takes its shutdown lock in main(),
+// before run() logs the start line, and holds it for the whole run. A second
+// invocation that finds the lock taken logs its refusal INSIDE the lines of the
+// run that holds the lock. The refusal is a failed candidate of its own; it
+// does not end the running run, whose later outcome then wins.
+//
+// The fixture is a real capture: run A installed one package behind a 12
+// second DPkg::Pre-Invoke sleep, and a second invocation started during it.
+func TestLastUnattendedRunWithAnOverlappingInvocation(t *testing.T) {
+	node := capturedNode(t)
+	node.files[pathUnattendedLog] = fixture(t, "unattended_upgrades_overlap.log")
+	rec := collect(t, node)
+	wantRun(t, rec, utc("2026-12-01T04:39:14Z"), succeeded)
+	if fe, ok := rec.FieldErrors["lastUnattendedRunAt"]; ok {
+		t.Errorf("field error = %q, want none", fe)
+	}
+}
+
+// The orderings of a lock refusal and the run that holds the lock. Each
+// message is copied from the program source; the lines are built for the test.
+func TestLastUnattendedRunLockRefusalOrderings(t *testing.T) {
+	const (
+		start   = "2026-12-01 06:00:00,000 INFO Starting unattended upgrades script\n"
+		lock    = "2026-12-01 06:00:05,000 ERROR Lock file is already taken, exiting\n"
+		success = "2026-12-01 06:03:00,000 INFO All upgrades installed\n"
+		failure = "2026-12-01 06:03:00,000 ERROR Installing the upgrades failed!\n"
+		early   = "2026-12-01 06:00:02,000 ERROR GetArchives() failed: no space\n"
+	)
+	cases := []struct {
+		name   string
+		log    string
+		at     *time.Time
+		result *string
+	}{
+		{name: "a refusal during a run that then succeeds", log: start + lock + success, at: utc("2026-12-01T06:03:00Z"), result: succeeded},
+		{name: "a refusal during a run that then fails", log: start + lock + failure, at: utc("2026-12-01T06:03:00Z"), result: failed},
+		{name: "a refusal during a run that failed early and went on", log: start + early + lock + success, at: utc("2026-12-01T06:03:00Z"), result: failed},
+		{name: "a refusal after a finished run", log: start + "2026-12-01 06:00:03,000 INFO All upgrades installed\n" + lock, at: utc("2026-12-01T06:00:05Z"), result: failed},
+		{name: "a refusal during a run that is still going", log: start + lock + "2026-12-01 06:00:06,000 INFO Packages that will be upgraded: tzdata\n", at: utc("2026-12-01T06:00:05Z"), result: failed},
+		{name: "a refusal during a dry run that then succeeds", log: start + "2026-12-01 06:00:01,000 INFO Option --dry-run given, *not* performing real actions\n" + lock + success, at: utc("2026-12-01T06:00:05Z"), result: failed},
+		{name: "a refusal with no run in the file", log: lock, at: utc("2026-12-01T06:00:05Z"), result: failed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			node := capturedNode(t)
+			node.files[pathUnattendedLog] = tc.log
+			rec := collect(t, node)
+			wantRun(t, rec, tc.at, tc.result)
+			if fe, ok := rec.FieldErrors["lastUnattendedRunAt"]; ok {
+				t.Errorf("field error = %q, want none", fe)
+			}
+		})
+	}
+}
+
+// Finding 2122. A line that the reader does not recognise AFTER the reported
+// run means the latest invocation cannot be classified, so both fields are
+// null with a field error. An unrecognised line BEFORE the reported run does
+// not matter, because a later run is classified.
+func TestLastUnattendedRunUnclassifiedLaterLines(t *testing.T) {
+	en := fixture(t, "unattended_upgrades_en_then_de.log")
+	enLines := strings.SplitAfter(en, "\n")
+	englishRun := strings.Join(enLines[:7], "")
+	germanRun := strings.Join(enLines[7:], "")
+	laterEnglish := "2026-12-02 06:00:00,000 INFO Starting unattended upgrades script\n" +
+		"2026-12-02 06:00:09,000 INFO No packages found that can be upgraded unattended and no pending auto-removals\n"
+	cases := []struct {
+		name    string
+		log     string
+		at      *time.Time
+		result  *string
+		errHint string
+	}{
+		{name: "a translated run before a later English run", log: englishRun + germanRun + laterEnglish, at: utc("2026-12-02T06:00:09Z"), result: succeeded},
+		{name: "a translated run after the English run", log: englishRun + germanRun, errHint: "line 8"},
+		{name: "an unknown English line after the run", log: englishRun + "2026-12-01 05:00:00,000 WARNING A message from a newer version\n", errHint: "A message from a newer version"},
+		{name: "an unknown line inside the reported run, before its outcome", log: "2026-12-01 06:00:00,000 INFO Starting unattended upgrades script\n2026-12-01 06:00:01,000 INFO A message from a newer version\n2026-12-01 06:00:09,000 INFO All upgrades installed\n", at: utc("2026-12-01T06:00:09Z"), result: succeeded},
+		{name: "a DEBUG line after the run is ignored", log: englishRun + "2026-12-01 05:00:00,000 DEBUG InstCount=0 DelCount=0 BrokenCount=0\n", at: utc("2026-12-01T04:20:46Z"), result: succeeded},
+		{name: "a translated download-only run after the English run", log: englishRun + strings.Join(enLines[7:13], ""), errHint: "line 8"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			node := capturedNode(t)
+			node.files[pathUnattendedLog] = tc.log
+			rec := collect(t, node)
+			wantRun(t, rec, tc.at, tc.result)
+			fe, hasErr := rec.FieldErrors["lastUnattendedRunAt"]
+			if tc.errHint == "" && hasErr {
+				t.Errorf("field error = %q, want none", fe)
+			}
+			if tc.errHint != "" && !strings.Contains(fe, tc.errHint) {
+				t.Errorf("field error = %q, want one that names %q", fe, tc.errHint)
+			}
+		})
+	}
+}
+
+// The known-message rule must not refuse a legitimate English log: every
+// INFO-or-higher line of the captured English logs is recognised, and so is
+// every line of the source-only cases.
+func TestEveryCapturedEnglishLineIsRecognised(t *testing.T) {
+	for _, name := range []string{"unattended_upgrades.log", "unattended_upgrades_overlap.log"} {
+		lines := strings.Split(fixture(t, name), "\n")
+		for i, line := range lines {
+			m := uuLinePattern.FindStringSubmatch(line)
+			if m == nil || m[2] == "DEBUG" {
+				continue
+			}
+			multi := i+1 < len(lines) && lines[i+1] != "" && !uuLinePattern.MatchString(lines[i+1])
+			if !uuKnownMessage(m[3], multi) {
+				t.Errorf("%s line %d is not recognised: %q", name, i+1, m[3])
+			}
+		}
+	}
+	for _, msg := range []string{
+		"Package tzdata has conffile prompt and needs to be upgraded manually",
+		"Unclean dpkg state detected, trying to correct",
+		"Skipping update check: today is 2,Tue,Tuesday but patch days are 6",
+		"Package zlib1g is kept back because a related package is kept back or due to local apt_preferences(5).",
+		"Found /var/run/reboot-required, rebooting",
+		"Found /var/run/reboot-required, but not rebooting because root is logged in.",
+		"Enabled logging to syslog via daemon facility ",
+	} {
+		if !uuKnownMessage(msg, false) {
+			t.Errorf("not recognised: %q", msg)
+		}
+	}
+	// A multi-line message is matched on the text before its first
+	// placeholder, because an argument can carry the line break.
+	if !uuKnownMessage("error message: E:Sub-process /usr/bin/dpkg returned an error code (1)", true) {
+		t.Error("a multi-line error message is not recognised")
+	}
+	if !uuKnownMessage("dpkg --configure -a output:", true) {
+		t.Error("the dpkg output head is not recognised")
+	}
+	for _, msg := range []string{
+		"Skript für automatische Systemaktualisierung wird gestartet",
+		"All upgrades installed, or not",
+		"",
+	} {
+		if uuKnownMessage(msg, false) {
+			t.Errorf("recognised, but must not be: %q", msg)
+		}
 	}
 }
 
@@ -514,6 +669,15 @@ func TestAutomaticUpdatesBeforeInstallRead(t *testing.T) {
 		{name: "no state", content: strPtr(`{"recordedAt":"2026-11-30T10:00:00Z"}`), wantErr: true},
 		{name: "not JSON", content: strPtr("masked\n"), wantErr: true},
 		{name: "a damaged file", content: strPtr(`{"state":"mask`), wantErr: true},
+		// Finding 2124: the whole file must be one JSON document.
+		{name: "trailing text after the document", content: strPtr(`{"state":"masked"}corrupt`), wantErr: true},
+		{name: "trailing text on the next line", content: strPtr(beforeInstallFile("masked") + "corrupt\n"), wantErr: true},
+		{name: "a second JSON value", content: strPtr(beforeInstallFile("masked") + beforeInstallFile("enabled_outside_runos")), wantErr: true},
+		{name: "a second JSON value of another kind", content: strPtr(beforeInstallFile("masked") + "[]"), wantErr: true},
+		// A legitimate file still reads: white space after the document is
+		// allowed, also with no final newline.
+		{name: "trailing white space", content: strPtr(beforeInstallFile("masked") + "\n \t\r\n"), want: strPtr("masked")},
+		{name: "no final newline", content: strPtr(`{"state":"masked","recordedAt":"2026-11-30T10:00:00Z","agentVersion":"v1.10.0"}`), want: strPtr("masked")},
 		{name: "unreadable", readErr: denied, wantErr: true},
 	}
 	for _, tc := range cases {
