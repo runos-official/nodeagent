@@ -2,8 +2,11 @@ package patchfacts
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // unitState is one automatic package unit's state, as systemctl show reports
@@ -115,9 +118,8 @@ const upgradeTimer = "apt-daily-upgrade.timer"
 //  5. No file at any RunOS path, and rule 4 does not match: unknown.
 //
 // "Periodic settings that install" is what apt's own periodic script decides
-// (decidePeriodic). A setting whose effect that script decides by shell
-// parsing this package does not model reads unknown, apt_periodic_unrecognized,
-// in rules 3 and 4.
+// (decidePeriodic), for an allowlisted syntax only. A setting outside that
+// syntax reads unknown, apt_periodic_unrecognized, in rules 3 and 4.
 //
 // A file at a RunOS path with no ownership line is unknown and NEVER enabled
 // outside RunOS, because that state locks RunOS out of the node.
@@ -218,47 +220,66 @@ const (
 // the settings of `apt-config dump APT::Periodic`. The second result names the
 // setting and its value when the outcome is not periodicInstalls.
 //
-// The rules copy the script, not the apt documentation, and every rule is a
-// measured case of testdata/apt_periodic_cases.txt. The script reads both values
-// with `apt-config shell`, which finds a key without regard to letter case. It
-// then expands each value UNQUOTED in dash, so the value is split into words:
+// THE RULE: the classifier decides "installs" or "off" only for a small
+// allowlisted syntax, for which apt's script does the same thing with no
+// upgrade stamp and with an upgrade stamp. Every other value is
+// periodicUndecidable, and the state is then unknown. Copying dash value by
+// value does not work: dash's `[ -eq ]` and arithmetic accept and refuse
+// inputs in ways that differ between the first run and every later run (a
+// value of "no" or "08" installs once, then aborts the script). Every rule
+// below is a measured case of testdata/apt_periodic_cases.txt.
 //
-//   - Enable: `[ $AutoAptEnable -eq 0 ]` exits the script. One word that is an
-//     integer equal to zero (0, +0, -0, 00) turns it off. No word, or one word
-//     that is not an integer, makes `[` fail, and the script goes on. Two or
-//     more words make `[` parse an expression ("1 -o 0" turns it off), which
-//     this package does not model: undecidable.
-//   - Unattended-Upgrade: absent means the script's default, 0. Otherwise the
-//     first word reaches check_stamp, which skips the install only for the
-//     exact text "0". So "00", "+0", "0d" and an empty value install.
+// Both keys match without regard to letter case, as apt-config does.
 //
-// A value with a glob character is undecidable, because the shell expands it
-// against the script's working directory.
+//   - Enable: absent means on. Otherwise it must be an optional sign and ASCII
+//     digits, nothing else. All digits zero turns the script off.
+//   - Unattended-Upgrade: absent, or "0", means the script installs nothing.
+//     "always" installs. Otherwise it must be a decimal with no leading zero
+//     and an optional s, m, h or d suffix (no suffix means days), of at most
+//     maxPeriodicInterval. A longer interval installs too rarely to count.
 func decidePeriodic(periodic map[string]string) (periodicOutcome, string) {
 	if v, ok := lookupAptKey(periodic, aptKeyPeriodicEnable); ok {
-		words := shellWords(v)
-		switch {
-		case hasGlob(v):
-			return periodicUndecidable, fmt.Sprintf("%s is %q, which the shell would expand as a file pattern", aptKeyPeriodicEnable, v)
-		case len(words) > 1:
-			return periodicUndecidable, fmt.Sprintf("%s is %q, and apt's periodic script would read several words as a test expression", aptKeyPeriodicEnable, v)
-		case len(words) == 1 && isShellIntegerZero(words[0]):
+		if !enableSyntax.MatchString(v) {
+			return periodicUndecidable, fmt.Sprintf("%s is %q, which is not an optional sign and digits, so RunOS cannot tell what apt's periodic script does with it", aptKeyPeriodicEnable, v)
+		}
+		if strings.Trim(strings.TrimLeft(v, "+-"), "0") == "" {
 			return periodicOff, fmt.Sprintf("%s is %q, which turns apt's periodic script off", aptKeyPeriodicEnable, v)
 		}
 	}
 
 	v, ok := lookupAptKey(periodic, aptKeyPeriodicUnattendedUpgrade)
-	if !ok {
+	switch {
+	case !ok:
 		return periodicOff, aptKeyPeriodicUnattendedUpgrade + " is not set, so apt's periodic script installs nothing"
-	}
-	if hasGlob(v) {
-		return periodicUndecidable, fmt.Sprintf("%s is %q, which the shell would expand as a file pattern", aptKeyPeriodicUnattendedUpgrade, v)
-	}
-	if words := shellWords(v); len(words) > 0 && words[0] == "0" {
+	case v == "0":
 		return periodicOff, fmt.Sprintf("%s is %q, so apt's periodic script installs nothing", aptKeyPeriodicUnattendedUpgrade, v)
+	case v == "always":
+		return periodicInstalls, ""
+	}
+	m := intervalSyntax.FindStringSubmatch(v)
+	if m == nil {
+		return periodicUndecidable, fmt.Sprintf("%s is %q, which is not \"0\", \"always\" or a whole number with an optional s, m, h or d, so RunOS cannot tell what apt's periodic script does with it", aptKeyPeriodicUnattendedUpgrade, v)
+	}
+	n, err := strconv.ParseInt(m[1], 10, 64)
+	// Divide the bound, never multiply the value: nine digits of days
+	// overflow a Duration.
+	if err != nil || n > int64(maxPeriodicInterval/intervalUnit[m[2]]) {
+		return periodicUndecidable, fmt.Sprintf("%s is %q, longer than %d days, so apt's periodic script installs too rarely to count", aptKeyPeriodicUnattendedUpgrade, v, int(maxPeriodicInterval/(24*time.Hour)))
 	}
 	return periodicInstalls, ""
 }
+
+// The allowlisted syntax of decidePeriodic.
+var (
+	enableSyntax   = regexp.MustCompile(`^[+-]?[0-9]+$`)
+	intervalSyntax = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})([smhd]?)$`)
+	intervalUnit   = map[string]time.Duration{"s": time.Second, "m": time.Minute, "h": time.Hour, "d": 24 * time.Hour, "": 24 * time.Hour}
+)
+
+// maxPeriodicInterval is the longest Unattended-Upgrade interval that counts as
+// installing. A RunOS policy writes one day. A month is the longest gap after
+// which a node still counts as receiving its security updates.
+const maxPeriodicInterval = 31 * 24 * time.Hour
 
 // The two apt periodic keys that decide whether anything installs.
 const (
@@ -284,31 +305,4 @@ func lookupAptKey(values map[string]string, key string) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-// shellWords splits v the way dash splits an unquoted expansion with the
-// default IFS: on spaces, tabs and newlines.
-func shellWords(v string) []string {
-	return strings.FieldsFunc(v, func(r rune) bool { return r == ' ' || r == '\t' || r == '\n' })
-}
-
-// hasGlob reports whether v holds a character that dash expands as a file
-// pattern in an unquoted expansion.
-func hasGlob(v string) bool {
-	return strings.ContainsAny(v, "*?[")
-}
-
-// isShellIntegerZero reports whether dash's `[ w -eq 0 ]` is true: w is an
-// optional sign and one or more digits, all of them zero.
-func isShellIntegerZero(w string) bool {
-	digits := strings.TrimLeft(w, "+-")
-	if len(w)-len(digits) > 1 || digits == "" {
-		return false
-	}
-	for _, r := range digits {
-		if r != '0' {
-			return false
-		}
-	}
-	return true
 }

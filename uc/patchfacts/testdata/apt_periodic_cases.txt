@@ -8,7 +8,9 @@ APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::Enable "0";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=off
+--- decision with an upgrade stamp 30 days old
 enable=off
 
 === case: enable_00
@@ -21,8 +23,27 @@ APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::Enable "00";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
 enable=off
+--- decision with an upgrade stamp 30 days old
+enable=off
+
+=== case: enable_08
+--- drop-ins
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Enable "08";
+--- apt-config dump APT::Periodic
+APT::Periodic "";
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Enable "08";
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
+enable=on
+install=yes
 
 === case: enable_0_1
 --- drop-ins
@@ -34,9 +55,27 @@ APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::Enable "0 1";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
 enable=on
 install=yes
+--- decision with an upgrade stamp 30 days old
+enable=on
+install=yes
+
+=== case: enable_0cr
+--- drop-ins
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Enable "0";
+--- apt-config dump APT::Periodic
+APT::Periodic "";
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Enable "0";
+--- decision with no upgrade stamp
+enable=off
+--- decision with an upgrade stamp 30 days old
+enable=off
 
 === case: enable_0x0
 --- drop-ins
@@ -48,7 +87,10 @@ APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::Enable "0x0";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
 enable=on
 install=yes
 
@@ -62,7 +104,10 @@ APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::Enable "1";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
 enable=on
 install=yes
 
@@ -76,7 +121,9 @@ APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::Enable "1 -o 0";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=off
+--- decision with an upgrade stamp 30 days old
 enable=off
 
 === case: enable_bang
@@ -89,9 +136,27 @@ APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::Enable "!";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
 enable=on
 install=yes
+--- decision with an upgrade stamp 30 days old
+enable=on
+install=yes
+
+=== case: enable_cr0
+--- drop-ins
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Enable "0";
+--- apt-config dump APT::Periodic
+APT::Periodic "";
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Enable "0";
+--- decision with no upgrade stamp
+enable=off
+--- decision with an upgrade stamp 30 days old
+enable=off
 
 === case: enable_dash_n
 --- drop-ins
@@ -103,7 +168,10 @@ APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::Enable "-n";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
 enable=on
 install=yes
 
@@ -117,7 +185,10 @@ APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::Enable "";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
 enable=on
 install=yes
 
@@ -131,7 +202,42 @@ APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::Enable "false";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
+enable=on
+install=yes
+
+=== case: enable_ff0
+--- drop-ins
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Enable "0";
+--- apt-config dump APT::Periodic
+APT::Periodic "";
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Enable "0";
+--- decision with no upgrade stamp
+enable=off
+--- decision with an upgrade stamp 30 days old
+enable=off
+
+=== case: enable_huge
+--- drop-ins
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Enable "99999999999999999999";
+--- apt-config dump APT::Periodic
+APT::Periodic "";
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Enable "99999999999999999999";
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
 enable=on
 install=yes
 
@@ -145,7 +251,9 @@ APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::enable "0";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=off
+--- decision with an upgrade stamp 30 days old
 enable=off
 
 === case: enable_lower_then_upper
@@ -159,7 +267,10 @@ APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::enable "1";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
 enable=on
 install=yes
 
@@ -173,7 +284,9 @@ APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::Enable "-0";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=off
+--- decision with an upgrade stamp 30 days old
 enable=off
 
 === case: enable_no
@@ -186,7 +299,10 @@ APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::Enable "no";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
 enable=on
 install=yes
 
@@ -200,7 +316,9 @@ APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::Enable "+0";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=off
+--- decision with an upgrade stamp 30 days old
 enable=off
 
 === case: enable_space0
@@ -213,7 +331,9 @@ APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::Enable " 0 ";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=off
+--- decision with an upgrade stamp 30 days old
 enable=off
 
 === case: enable_tab0
@@ -226,7 +346,9 @@ APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::Enable "0        ";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=off
+--- decision with an upgrade stamp 30 days old
 enable=off
 
 === case: enable_upper_0
@@ -239,7 +361,24 @@ APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::ENABLE "0";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=off
+--- decision with an upgrade stamp 30 days old
+enable=off
+
+=== case: enable_vt0
+--- drop-ins
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Enable "0";
+--- apt-config dump APT::Periodic
+APT::Periodic "";
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Enable "0";
+--- decision with no upgrade stamp
+enable=off
+--- decision with an upgrade stamp 30 days old
 enable=off
 
 === case: periodic_block_0
@@ -252,7 +391,9 @@ APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::Enable "0";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=off
+--- decision with an upgrade stamp 30 days old
 enable=off
 
 === case: periodic_lower_block
@@ -265,7 +406,9 @@ APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::enable "0";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=off
+--- decision with an upgrade stamp 30 days old
 enable=off
 
 === case: stock
@@ -276,7 +419,10 @@ APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
 enable=on
 install=yes
 
@@ -289,7 +435,10 @@ APT::Periodic::Unattended-Upgrade "0";
 APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "0";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=on
+install=no
+--- decision with an upgrade stamp 30 days old
 enable=on
 install=no
 
@@ -302,9 +451,28 @@ APT::Periodic::Unattended-Upgrade "00";
 APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "00";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
 enable=on
 install=yes
+--- decision with an upgrade stamp 30 days old
+enable=on
+install=yes
+
+=== case: uu_08
+--- drop-ins
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Unattended-Upgrade "08";
+--- apt-config dump APT::Periodic
+APT::Periodic "";
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "08";
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
+enable=on
+aborted
 
 === case: uu_0_1
 --- drop-ins
@@ -315,7 +483,10 @@ APT::Periodic::Unattended-Upgrade "0 1";
 APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "0 1";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=on
+install=no
+--- decision with an upgrade stamp 30 days old
 enable=on
 install=no
 
@@ -328,7 +499,42 @@ APT::Periodic::Unattended-Upgrade "0d";
 APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "0d";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
+enable=on
+install=yes
+
+=== case: uu_0s
+--- drop-ins
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Unattended-Upgrade "0s";
+--- apt-config dump APT::Periodic
+APT::Periodic "";
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "0s";
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
+enable=on
+install=yes
+
+=== case: uu_12h
+--- drop-ins
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Unattended-Upgrade "12h";
+--- apt-config dump APT::Periodic
+APT::Periodic "";
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "12h";
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
 enable=on
 install=yes
 
@@ -341,7 +547,10 @@ APT::Periodic::Unattended-Upgrade "1 0";
 APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1 0";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
 enable=on
 install=yes
 
@@ -354,7 +563,74 @@ APT::Periodic::Unattended-Upgrade "1d";
 APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1d";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
+enable=on
+install=yes
+
+=== case: uu_1w
+--- drop-ins
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Unattended-Upgrade "1w";
+--- apt-config dump APT::Periodic
+APT::Periodic "";
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1w";
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
+enable=on
+aborted
+
+=== case: uu_30m
+--- drop-ins
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Unattended-Upgrade "30m";
+--- apt-config dump APT::Periodic
+APT::Periodic "";
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "30m";
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
+enable=on
+install=yes
+
+=== case: uu_3600s
+--- drop-ins
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Unattended-Upgrade "3600s";
+--- apt-config dump APT::Periodic
+APT::Periodic "";
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "3600s";
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
+enable=on
+install=yes
+
+=== case: uu_7
+--- drop-ins
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Unattended-Upgrade "7";
+--- apt-config dump APT::Periodic
+APT::Periodic "";
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "7";
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
 enable=on
 install=yes
 
@@ -364,7 +640,10 @@ APT::Periodic::Update-Package-Lists "1";
 --- apt-config dump APT::Periodic
 APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=on
+install=no
+--- decision with an upgrade stamp 30 days old
 enable=on
 install=no
 
@@ -377,9 +656,28 @@ APT::Periodic::Unattended-Upgrade "always";
 APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "always";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
 enable=on
 install=yes
+--- decision with an upgrade stamp 30 days old
+enable=on
+install=yes
+
+=== case: uu_big
+--- drop-ins
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Unattended-Upgrade "999999999";
+--- apt-config dump APT::Periodic
+APT::Periodic "";
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "999999999";
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
+enable=on
+install=no
 
 === case: uu_empty
 --- drop-ins
@@ -390,9 +688,28 @@ APT::Periodic::Unattended-Upgrade "";
 APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
 enable=on
 install=yes
+--- decision with an upgrade stamp 30 days old
+enable=on
+install=yes
+
+=== case: uu_huge
+--- drop-ins
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Unattended-Upgrade "99999999999999999999";
+--- apt-config dump APT::Periodic
+APT::Periodic "";
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "99999999999999999999";
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
+enable=on
+aborted
 
 === case: uu_lower_0
 --- drop-ins
@@ -403,7 +720,10 @@ APT::Periodic::unattended-upgrade "0";
 APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "0";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=on
+install=no
+--- decision with an upgrade stamp 30 days old
 enable=on
 install=no
 
@@ -416,9 +736,12 @@ APT::Periodic::Unattended-Upgrade "no";
 APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "no";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
 enable=on
 install=yes
+--- decision with an upgrade stamp 30 days old
+enable=on
+aborted
 
 === case: uu_plus0
 --- drop-ins
@@ -429,7 +752,26 @@ APT::Periodic::Unattended-Upgrade "+0";
 APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "+0";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
+enable=on
+install=yes
+
+=== case: uu_plus1
+--- drop-ins
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Unattended-Upgrade "+1";
+--- apt-config dump APT::Periodic
+APT::Periodic "";
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "+1";
+--- decision with no upgrade stamp
+enable=on
+install=yes
+--- decision with an upgrade stamp 30 days old
 enable=on
 install=yes
 
@@ -442,7 +784,10 @@ APT::Periodic::Unattended-Upgrade " 0";
 APT::Periodic "";
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade " 0";
---- apt.systemd.daily decision
+--- decision with no upgrade stamp
+enable=on
+install=no
+--- decision with an upgrade stamp 30 days old
 enable=on
 install=no
 
