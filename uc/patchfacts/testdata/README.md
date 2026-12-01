@@ -47,10 +47,17 @@ meta package is `linux-image-virtual` rather than `linux-image-generic`.
 
 Nothing else was edited.
 
+## Measured in a Debian 12 container, apt 2.6.2, on 2026-12-01
+
+| File | What it is |
+| --- | --- |
+| `apt_periodic_cases.txt` | 50 cases. Each case gives the apt drop-ins, the real `apt-config dump APT::Periodic` output for them, and two decisions of apt's own periodic script in dash: one with no upgrade stamp, one with an upgrade stamp 30 days old. The decisions come from the script's own lines: the `APT::Periodic::Enable` check and the `check_stamp` function, cut from `/usr/lib/apt/apt.systemd.daily` with no edit. `aborted` means dash ended the script with an error before it reached unattended-upgrade. The 2.7.14 script of Ubuntu 24.04 is byte-identical to the 2.6.2 script (compared with diff against the upstream tag). Some values hold a tab, a carriage return, a form feed or a vertical tab on purpose. |
+
 ## Not captured
 
 | File | What it is |
 | --- | --- |
 | `contractd_apt_mark_showhold.txt` | the hold list of the objective's Contract D, written in `apt-mark showhold`'s own format. No node holds that whole set yet, so it could not be captured. It is what a node will report once the install holds come back, and it is the fixture that proves a held security update drops out of the count. |
-| `degraded_node_record.json` | not an input. It is the record the collector produces for a degraded node, kept as the shared fixture that the store, the carrier and the read endpoint of this objective all use. Regenerate it with `UPDATE_GOLDEN=1 go test ./uc/patchfacts/`. |
-| `lock_held_slow_pass_record.json` | not an input. It is the shared record for a slow pass that skips refresh because a package lock is held. The readable metadata age and count remain values, without a field error. |
+| `degraded_node_record.json` | not an input. It is the record the collector produces for a degraded node, kept as the shared fixture that the store, the carrier and the read endpoint of this objective all use. Since v1.10.0 it carries `autoUpdateCapability`, `autoUpdatePolicyPresent` and `autoUpdatePolicyVersion`. Regenerate it with `UPDATE_GOLDEN=1 go test ./uc/patchfacts/`. |
+| `runos_managed_node_record.json` | not an input. It is the record the collector produces for the captured node with its automatic units enabled and three RunOS policy files in place, each with a valid ownership line over a small invented body. It pins the JSON of a `runos_managed` node. Regenerate it with `UPDATE_GOLDEN=1 go test ./uc/patchfacts/`. |
+| `lock_held_slow_pass_record.json` | not an input. It is the shared record for a slow pass that skips refresh because a package lock is held. The readable metadata age and count remain values, without a field error. Since v1.10.0 it carries the same three automatic update fields. Regenerate it with `UPDATE_GOLDEN=1 go test ./uc/patchfacts/`. |

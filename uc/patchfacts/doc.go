@@ -9,7 +9,9 @@
 // schedules nothing: carriage and the slow-pass interval belong elsewhere.
 //
 // Every command the collector can run is a row of the table in commands.go, and
-// the collector runs nothing that is not in that table. Exactly one row writes
+// the collector runs nothing that is not in that table. The automatic update
+// state also rests on three RunOS policy files and their ownership line
+// (policy.go); the collector only reads those files. Exactly one row writes
 // anything, the package metadata refresh, and that row runs only on a slow pass
 // and only when no package manager lock is held. Every other row, and every
 // file the collector reads, leaves the node unchanged.

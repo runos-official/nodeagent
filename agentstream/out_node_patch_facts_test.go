@@ -75,6 +75,7 @@ func TestNodePatchFactsMessageRoundTripsEveryField(t *testing.T) {
 	}
 	sort.Strings(gotFields)
 	wantFields := []string{
+		"autoUpdateCapability", "autoUpdatePolicyPresent", "autoUpdatePolicyVersion",
 		"automaticUpdateUnitState", "bootTime", "collectedAt", "fieldErrors",
 		"heldPackages", "installedKernels", "lastPackageRunAt", "newestInstalledKernel",
 		"packageMetadataAgeSeconds", "packageMetadataSource", "rebootRequired",

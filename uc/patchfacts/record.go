@@ -2,24 +2,32 @@ package patchfacts
 
 import "time"
 
-// The automatic update unit states. The wire form is snake_case, because the
-// conductor ingest route, the read endpoint and the surfaces all validate and
-// render these exact words (Contract A4 of objective 108's header).
+// The automatic update unit states of contract K1. The wire form is
+// snake_case, because the Nodeward validator, the conductor ingest route, the
+// read endpoint and the surfaces all validate and render these exact words.
 //
-// There is no "managed" state: nothing in any RunOS repository writes an
-// automatic update configuration, so no node can report one.
+// decideUnitState in units.go holds the rule that picks one, in order.
+// runos_managed rests on the RunOS policy files and their ownership line
+// (policy.go), never on the units alone: a node that RunOS enabled and a node
+// that somebody else enabled have the same units.
 const (
 	// UnitStateMasked means every automatic package unit is masked, so nothing
 	// on the node installs a package on its own.
 	UnitStateMasked = "masked"
 
-	// UnitStateEnabledOutsideRunOS means at least one automatic package unit is
-	// loaded and enabled or active, AND the apt periodic settings would make it
-	// install. RunOS leaves such a node alone.
+	// UnitStateEnabledOutsideRunOS means no RunOS policy file exists, at least
+	// one automatic package unit is loaded and enabled or active, AND the apt
+	// periodic settings would make it install. RunOS leaves such a node alone.
 	UnitStateEnabledOutsideRunOS = "enabled_outside_runos"
 
-	// UnitStateUnknown means the collector could not read the unit state or the
-	// periodic settings. It is never reported as a state the node is in.
+	// UnitStateRunOSManaged means the three RunOS policy files are in place
+	// with their ownership lines intact, no automatic unit is masked, the
+	// upgrade timer is enabled, and the apt periodic settings install.
+	UnitStateRunOSManaged = "runos_managed"
+
+	// UnitStateUnknown means the collector could not read the state, or the
+	// node matches no other rule. fieldErrors then names the reason. It is
+	// never reported as a state the node is in.
 	UnitStateUnknown = "unknown"
 )
 
@@ -120,8 +128,25 @@ type Record struct {
 	BootTime *time.Time `json:"bootTime"`
 
 	// AutomaticUpdateUnitState is one of UnitStateMasked,
-	// UnitStateEnabledOutsideRunOS or UnitStateUnknown.
+	// UnitStateEnabledOutsideRunOS, UnitStateRunOSManaged or UnitStateUnknown.
 	AutomaticUpdateUnitState string `json:"automaticUpdateUnitState"`
+
+	// AutoUpdateCapability is AutoUpdateCapability of this build, sent on
+	// every record. It is never null.
+	AutoUpdateCapability int `json:"autoUpdateCapability"`
+
+	// AutoUpdatePolicyPresent is true when one or more RunOS policy paths hold
+	// a file with a RunOS ownership line, whatever its digest or format, and
+	// false when none does and every path could be read. It is nil, and the
+	// field is OMITTED from the JSON, when a path could not be read and no
+	// ownership line was found; fieldErrors then says why. Contract K1 refuses
+	// null here, so the field is never sent as null.
+	AutoUpdatePolicyPresent *bool `json:"autoUpdatePolicyPresent,omitempty"`
+
+	// AutoUpdatePolicyVersion is the format number of the RunOS policy files,
+	// when every file with an ownership line carries the same number. It is
+	// null when no file carries one, or when the files disagree.
+	AutoUpdatePolicyVersion *int `json:"autoUpdatePolicyVersion"`
 
 	// HeldPackages are the packages held with apt-mark hold, with the version
 	// each is held at, sorted by name.
