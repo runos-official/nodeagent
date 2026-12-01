@@ -24,6 +24,7 @@ runos [command] [flags]
 - `update` - Update the agent to the advertised (or a pinned) version
 - `kubeproxy` - Manage the local HAProxy Kubernetes API proxy
 - `etcd` - Manage etcd cluster membership
+- `maintenance packages` - Move held runtime packages to a newer revision of the same version
 - `set-config <key> <value>` - Set and persist a configuration value
 
 ## Available Commands
@@ -584,6 +585,44 @@ sudo runos etcd remove --ip 10.0.0.5
 # Remove a member by ID
 sudo runos etcd remove --id 8e9e05c52164694d
 ```
+
+---
+
+### `maintenance packages`
+
+Move each named package to a newer distribution revision of the upstream
+version that the node already runs, then hold it again.
+
+```bash
+sudo runos maintenance packages [--packages <list>] [--dry-run] [--json]
+```
+
+**Flags:**
+- `--packages` - Comma-separated package list. The default is every package that RunOS holds, except the Kubernetes packages. The list can also name `runc` and `etcd-client`. The command refuses `kubeadm`, `kubelet` and `kubectl`: only a Kubernetes upgrade moves them.
+- `--dry-run` - Report the decision for each package and change nothing.
+- `--json` - Write one JSON result object to standard output.
+
+**The package lock:**
+Another package manager, for example an unattended security install, can hold
+the package lock when the command starts. The command then waits for the lock
+before each `apt-mark` and `apt-get install` call, for at most 600 seconds per
+call. While it waits, it writes one line to standard error when the wait starts
+and one line each 30 seconds:
+
+```
+Waiting for the package lock (/var/lib/dpkg/lock-frontend): 30s so far, at most 10m0s
+```
+
+Past 600 seconds the command stops for that package with the reason
+`lock-timeout`, the status `failed` and a non-zero exit code. It then tries to
+hold the package again, with the same bound. Every `apt-get` call runs with
+`-o DPkg::Lock::Timeout=600`, `DEBIAN_FRONTEND=noninteractive` and
+`NEEDRESTART_MODE=l`, so needrestart lists the services to restart and restarts
+none.
+
+**Result reasons:** `dry-run`, `install-failed`, `install-unverified`,
+`lock-timeout`, `no-candidate`, `not-installed`, `not-newer-revision`,
+`unhold-failed` and `unreadable-version`.
 
 ---
 

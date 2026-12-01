@@ -3,6 +3,7 @@ package agentstream
 import (
 	"os"
 	"strings"
+	"time"
 )
 
 type savedUpgradeRunners struct {
@@ -11,15 +12,20 @@ type savedUpgradeRunners struct {
 	streamArgv func(func(string), string, ...string) (string, error)
 	writeFile  func(string, []byte, os.FileMode) error
 	hostname   func() (string, error)
+	lockProbe  func() (bool, string, error)
+	now        func() time.Time
+	sleep      func(time.Duration)
 }
 
 func saveUpgradeRunners() savedUpgradeRunners {
-	return savedUpgradeRunners{upgradeRunShell, upgradeRunArgv, upgradeStreamArgv, upgradeWriteFile, upgradeHostname}
+	return savedUpgradeRunners{upgradeRunShell, upgradeRunArgv, upgradeStreamArgv, upgradeWriteFile, upgradeHostname,
+		upgradeLockProbe, upgradeNow, upgradeSleep}
 }
 
 func restoreUpgradeRunners(s savedUpgradeRunners) {
 	upgradeRunShell, upgradeRunArgv, upgradeStreamArgv, upgradeWriteFile, upgradeHostname =
 		s.shell, s.argv, s.streamArgv, s.writeFile, s.hostname
+	upgradeLockProbe, upgradeNow, upgradeSleep = s.lockProbe, s.now, s.sleep
 }
 
 // installUpgradeRecorder records shell commands as "sh: <command>" and direct
@@ -43,4 +49,6 @@ func installUpgradeRecorder(r *upgradeRecorder) {
 		return err
 	}
 	upgradeHostname = func() (string, error) { return "node-a", nil }
+	// The package locks of the test host are free, whatever the host runs.
+	upgradeLockProbe = func() (bool, string, error) { return false, "", nil }
 }

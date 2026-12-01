@@ -118,14 +118,35 @@ func namesWhere(keep func(RunosPackage) bool) []string {
 	return out
 }
 
-// AptMarkInstalledCommand returns a shell command that runs
-// `apt-mark <action> <pkg>` for each package that is installed, and skips the
-// ones that are not (apt-mark hold on an absent package would leave a stale
-// selection; unhold on an unknown name fails). action is "hold" or "unhold". The
-// command exits non-zero when apt-mark fails for an installed package. The
-// package names are constants of this package, never request values.
-func AptMarkInstalledCommand(action string, pkgs []string) string {
-	return "for p in " + strings.Join(pkgs, " ") + "; do " +
-		`if [ "$(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null)" = installed ]; then ` +
-		"apt-mark " + action + ` "$p" || exit 1; fi; done`
+// AptMarkPresentCommand returns a shell command that runs
+// `apt-mark <action> <pkg>` for each package that dpkg has on the node, and
+// skips the ones it has not. action is "hold" or "unhold". The package names
+// are constants of this package, never request values.
+//
+// "Has" means any dpkg status other than not-installed and config-files:
+// installed, and also half-installed, unpacked, half-configured,
+// triggers-awaited and triggers-pending. A failed install leaves a package in
+// one of those partial states, and that is exactly when the hold must come back
+// (finding 2128). A name that dpkg does not have, or has only as left-over
+// configuration, is skipped: apt-mark hold on it would leave a stale
+// selection, and unhold on an unknown name fails.
+//
+// The command stops at the first apt-mark failure and exits with apt-mark's own
+// code: apt exits 100 on a lock refusal, and the package lock wait reads exit
+// 100 under a held lock as a lock wait, also when the refusal text is
+// translated.
+//
+// A hold reads the selections back with apt-mark showhold. A package that dpkg
+// has and that is not held afterwards makes the command print
+// "<pkg> is not held after apt-mark hold" and exit 1.
+func AptMarkPresentCommand(action string, pkgs []string) string {
+	list := strings.Join(pkgs, " ")
+	skipAbsent := `s=$(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null); ` +
+		`case "$s" in ""|not-installed|config-files) continue;; esac; `
+	cmd := "for p in " + list + "; do " + skipAbsent + "apt-mark " + action + ` "$p" || exit; done`
+	if action == "hold" {
+		cmd += "; held=$(apt-mark showhold) || exit; for p in " + list + "; do " + skipAbsent +
+			`printf '%s\n' "$held" | grep -qxF "$p" || { echo "$p is not held after apt-mark hold" >&2; exit 1; }; done`
+	}
+	return cmd
 }
