@@ -1,0 +1,8 @@
+{
+  "success": false,
+  "message": "etcdctl snapshot save failed (bound 5m0s): exit status 1 (Error: snapshot failed)",
+  "previousVersion": "1.35.4",
+  "newVersion": "",
+  "failedStep": "snapshot",
+  "changesMade": false
+}

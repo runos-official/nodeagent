@@ -26,6 +26,20 @@ type upgradeRecorder struct {
 	target   string
 	commands []string
 	files    map[string]string
+
+	// The node the recorder stands for. root holds every node path the
+	// upgrade reads or writes. worker leaves out the control plane manifests.
+	root   string
+	worker bool
+	// kubeadmInstalled is the dpkg version of kubeadm; empty means the target.
+	kubeadmInstalled string
+	// endpointStatus and snapshotStatus replace the etcdctl answers when set.
+	endpointStatus string
+	snapshotStatus string
+	freeBytes      uint64
+	saves          int
+	// inject, when set, answers a recorded command instead of the recorder.
+	inject func(command string) (string, error, bool)
 }
 
 func captureUpgradePatchFacts(t *testing.T) <-chan patchfacts.Options {
@@ -60,6 +74,21 @@ func requireImmediateUpgradePatchFacts(t *testing.T, collected <-chan patchfacts
 
 func (r *upgradeRecorder) answer(command string) string {
 	switch {
+	case strings.HasPrefix(command, "argv: dpkg-query") && strings.Contains(command, "[kubeadm]"):
+		if r.kubeadmInstalled != "" {
+			return r.kubeadmInstalled
+		}
+		return r.target + "-1.1"
+	case strings.HasPrefix(command, "argv: etcdctl") && strings.Contains(command, "[endpoint] [status]"):
+		if r.endpointStatus != "" {
+			return r.endpointStatus
+		}
+		return fakeEndpointStatus
+	case strings.HasPrefix(command, "argv: etcdctl") && strings.Contains(command, "[snapshot] [status]"):
+		if r.snapshotStatus != "" {
+			return r.snapshotStatus
+		}
+		return fakeSnapshotStatus
 	case strings.Contains(command, "kubeletVersion"):
 		return "v" + r.target
 	case strings.Contains(command, `"Ready"`):
@@ -76,6 +105,11 @@ func (r *upgradeRecorder) answer(command string) string {
 
 func (r *upgradeRecorder) record(command string) (string, error) {
 	r.commands = append(r.commands, command)
+	if r.inject != nil {
+		if out, err, ok := r.inject(command); ok {
+			return out, err
+		}
+	}
 	return r.answer(command), nil
 }
 
@@ -83,6 +117,10 @@ func (r *upgradeRecorder) record(command string) (string, error) {
 func (r *upgradeRecorder) install(t *testing.T) {
 	t.Helper()
 	r.files = map[string]string{}
+	if r.root == "" {
+		r.root = t.TempDir()
+	}
+	prepareUpgradeRoot(t, r)
 	saved := saveUpgradeRunners()
 	t.Cleanup(func() { restoreUpgradeRunners(saved) })
 	installUpgradeRecorder(r)
@@ -185,8 +223,14 @@ func TestUpgradeNodeK8sRefusesARepoVersionForAnotherMinor(t *testing.T) {
 	}
 }
 
+// etcdTLS is the recorded form of the etcdctl client flags for the local member.
+const etcdTLS = "[--endpoints=https://127.0.0.1:2379] [--cacert=/etc/kubernetes/pki/etcd/ca.crt] " +
+	"[--cert=/etc/kubernetes/pki/etcd/server.crt] [--key=/etc/kubernetes/pki/etcd/server.key] [--dial-timeout=5s]"
+
 // A valid request from nodeward runs the same steps as before, with each
-// request value passed as one argument or as one quoted shell word.
+// request value passed as one argument or as one quoted shell word. On a
+// control plane the snapshot calls and the facts writes are the only
+// additions (T10).
 func TestUpgradeNodeK8sRunsTheExpectedCommandsForAValidRequest(t *testing.T) {
 	collected := captureUpgradePatchFacts(t)
 
@@ -206,6 +250,10 @@ func TestUpgradeNodeK8sRunsTheExpectedCommandsForAValidRequest(t *testing.T) {
 	want := []string{
 		"sh: kubelet --version",
 		"argv: curl [-sS] [-o] [/dev/null] [https://pkgs.k8s.io]",
+		"argv: etcdctl " + etcdTLS + " [--command-timeout=30s] [--write-out=json] [endpoint] [status]",
+		"argv: etcdctl " + etcdTLS + " [--command-timeout=5m0s] [snapshot] [save] [" + rec.snapshotFile() + ".new]",
+		"argv: etcdctl [--write-out=json] [snapshot] [status] [" + rec.snapshotFile() + ".new]",
+		"facts: reached=false completed=false",
 		"argv: mkdir [-p] [/etc/apt/keyrings]",
 		"argv: curl [-fsSL] [https://pkgs.k8s.io/core:/stable:/v1.35/deb/Release.key] [-o] [/tmp/kubernetes-release.key]",
 		"argv: gpg [--batch] [--yes] [--dearmor] [-o] [/etc/apt/keyrings/kubernetes-apt-keyring.gpg] [/tmp/kubernetes-release.key]",
@@ -215,6 +263,7 @@ func TestUpgradeNodeK8sRunsTheExpectedCommandsForAValidRequest(t *testing.T) {
 		"sh: apt-mark unhold kubeadm",
 		"sh: " + commons.AptGetShell("install -y 'kubeadm=1.35.9-*'"),
 		"sh: apt-mark hold kubeadm",
+		"facts: reached=true completed=false",
 		"argv: kubeadm [upgrade] [apply] [v1.35.9] [--yes]",
 		"sh: apt-mark unhold kubelet kubectl",
 		"sh: " + commons.AptGetShell("install -y 'kubelet=1.35.9-*' 'kubectl=1.35.9-*'"),
@@ -227,6 +276,7 @@ func TestUpgradeNodeK8sRunsTheExpectedCommandsForAValidRequest(t *testing.T) {
 		"sh: systemctl daemon-reload && systemctl restart kubelet",
 		"argv: kubectl [get] [node] [node-a] [-o] [jsonpath={.status.nodeInfo.kubeletVersion}]",
 		`argv: kubectl [get] [node] [node-a] [-o] [jsonpath={.status.conditions[?(@.type=="Ready")].status}]`,
+		"facts: reached=true completed=true",
 	}
 	if strings.Join(rec.commands, "\n") != strings.Join(want, "\n") {
 		t.Errorf("commands:\n%s\nwant:\n%s", strings.Join(rec.commands, "\n"), strings.Join(want, "\n"))
