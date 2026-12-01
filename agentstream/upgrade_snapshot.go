@@ -59,7 +59,7 @@ func upgradeStepChangesMade(step string) bool {
 
 // Seams of the snapshot section. Tests point the paths at a temporary folder.
 var (
-	upgradeRunArgvBounded    = runArgvBounded
+	upgradeRunEtcdctl        = commons.ExecuteEtcdctlTimeout
 	upgradeWriteAtomic       = writeFileAtomic
 	upgradeFreeBytes         = freeBytes
 	upgradeSnapshotDir       = commons.EtcdSnapshotDir
@@ -241,7 +241,7 @@ func (s etcdSnapshotStatus) matches(f preUpgradeFacts) bool {
 }
 
 func readSnapshotStatus(path string) (etcdSnapshotStatus, error) {
-	out, err := upgradeRunArgvBounded(etcdSnapshotStatusTimeout, "etcdctl", "--write-out=json", "snapshot", "status", path)
+	out, err := upgradeRunEtcdctl(etcdSnapshotStatusTimeout, "--write-out=json", "snapshot", "status", path)
 	if err != nil {
 		return etcdSnapshotStatus{}, fmt.Errorf("etcdctl snapshot status %s failed: %v (%s)", path, err, tailOutput(out, 500))
 	}
@@ -340,7 +340,7 @@ func (r *upgradeRun) replaceSnapshot(dbPath, factsPath, target string) error {
 		return fmt.Errorf("this control plane has no local etcd manifest (%s), so the agent cannot take the "+
 			"pre-upgrade etcd snapshot: %v", upgradeEtcdManifest, err)
 	}
-	out, err := upgradeRunArgvBounded(etcdEndpointStatusTimeout, "etcdctl",
+	out, err := upgradeRunEtcdctl(etcdEndpointStatusTimeout,
 		etcdClientArgs(etcdEndpointStatusTimeout, "--write-out=json", "endpoint", "status")...)
 	if err != nil {
 		return fmt.Errorf("etcdctl endpoint status failed before the snapshot: %v (%s)", err, tailOutput(out, 500))
@@ -375,7 +375,7 @@ func (r *upgradeRun) replaceSnapshot(dbPath, factsPath, target string) error {
 	began := upgradeNow()
 	sendUpgradeLog(r.progress, fmt.Sprintf("Saving the pre-upgrade etcd snapshot to %s (database %d bytes, at most %s)",
 		dbPath, member.dbSize, etcdSnapshotSaveTimeout), 1)
-	out, err = upgradeRunArgvBounded(etcdSnapshotSaveTimeout, "etcdctl",
+	out, err = upgradeRunEtcdctl(etcdSnapshotSaveTimeout,
 		etcdClientArgs(etcdSnapshotSaveTimeout, "snapshot", "save", newPath)...)
 	if err != nil {
 		discard()
@@ -519,9 +519,4 @@ func freeBytes(path string) (uint64, error) {
 		return 0, err
 	}
 	return uint64(st.Bavail) * uint64(st.Bsize), nil
-}
-
-// runArgvBounded runs name with args without a shell and kills it after timeout.
-func runArgvBounded(timeout time.Duration, name string, args ...string) (string, error) {
-	return commons.ExecuteArgvGetResponseTimeout(timeout, name, args...)
 }

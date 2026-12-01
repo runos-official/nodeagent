@@ -74,14 +74,18 @@ func ExecuteArgvGetResponse(name string, args ...string) (string, error) {
 	return outputString, err
 }
 
-// ExecuteArgvGetResponseTimeout is ExecuteArgvGetResponse with a bound: it
-// kills the command when timeout passes and returns an error that names the
-// bound.
-func ExecuteArgvGetResponseTimeout(timeout time.Duration, name string, args ...string) (string, error) {
+// executeArgvTimeout runs name with args directly (no shell), kills it when
+// timeout passes, and returns the combined output. env replaces the
+// environment of the child when it is not nil. The error of a killed command
+// names the bound.
+func executeArgvTimeout(timeout time.Duration, env []string, name string, args ...string) (string, error) {
 	roslog.I("Executing direct command", "target", name, "args", redactArgs(args), "timeout", timeout.String())
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	if env != nil {
+		cmd.Env = env
+	}
 	cmd.WaitDelay = 5 * time.Second
 	output, err := cmd.CombinedOutput()
 	outputString := string(output)

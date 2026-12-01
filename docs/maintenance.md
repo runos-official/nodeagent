@@ -260,7 +260,9 @@ and the files have mode 0600, owned by root. The node already holds the same
 data in `/var/lib/etcd`. Do not copy the file off the node unless you protect
 it like the etcd data.
 
-The upgrade reads the member with `etcdctl endpoint status`, checks free space
+The agent runs the host `etcdctl` (from the `etcd-client` package) with
+`ETCDCTL_API=3`, so etcdctl 3.3 of Ubuntu 22.04 works as well as 3.4 and
+later. The upgrade reads the member with `etcdctl endpoint status`, checks free space
 (1.2 times the database size plus 256 MiB), saves the snapshot with `etcdctl
 snapshot save` (at most 5 minutes), and verifies it with `etcdctl snapshot
 status`: the key count must be above zero and the revision not below the

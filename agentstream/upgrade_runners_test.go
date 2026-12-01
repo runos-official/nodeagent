@@ -13,7 +13,7 @@ import (
 type savedUpgradeRunners struct {
 	shell        func(string) (string, error)
 	argv         func(string, ...string) (string, error)
-	argvBounded  func(time.Duration, string, ...string) (string, error)
+	etcdctl      func(time.Duration, ...string) (string, error)
 	streamArgv   func(func(string), string, ...string) (string, error)
 	writeFile    func(string, []byte, os.FileMode) error
 	writeAtomic  func(string, []byte, os.FileMode) error
@@ -29,13 +29,13 @@ type savedUpgradeRunners struct {
 }
 
 func saveUpgradeRunners() savedUpgradeRunners {
-	return savedUpgradeRunners{upgradeRunShell, upgradeRunArgv, upgradeRunArgvBounded, upgradeStreamArgv,
+	return savedUpgradeRunners{upgradeRunShell, upgradeRunArgv, upgradeRunEtcdctl, upgradeStreamArgv,
 		upgradeWriteFile, upgradeWriteAtomic, upgradeHostname, upgradeLockProbe, upgradeNow, upgradeSleep,
 		upgradeFreeBytes, upgradeSnapshotDir, upgradeKubeadmTmpDir, upgradeAPIServerManifest, upgradeEtcdManifest}
 }
 
 func restoreUpgradeRunners(s savedUpgradeRunners) {
-	upgradeRunShell, upgradeRunArgv, upgradeRunArgvBounded, upgradeStreamArgv = s.shell, s.argv, s.argvBounded, s.streamArgv
+	upgradeRunShell, upgradeRunArgv, upgradeRunEtcdctl, upgradeStreamArgv = s.shell, s.argv, s.etcdctl, s.streamArgv
 	upgradeWriteFile, upgradeWriteAtomic, upgradeHostname = s.writeFile, s.writeAtomic, s.hostname
 	upgradeLockProbe, upgradeNow, upgradeSleep, upgradeFreeBytes = s.lockProbe, s.now, s.sleep, s.freeBytes
 	upgradeSnapshotDir, upgradeKubeadmTmpDir = s.snapshotDir, s.kubeadmTmp
@@ -80,7 +80,7 @@ func installUpgradeRecorder(r *upgradeRecorder) {
 	}
 	upgradeRunShell = func(c string) (string, error) { return r.record("sh: " + c) }
 	upgradeRunArgv = runArgv
-	upgradeRunArgvBounded = func(_ time.Duration, name string, args ...string) (string, error) { return runArgv(name, args...) }
+	upgradeRunEtcdctl = func(_ time.Duration, args ...string) (string, error) { return runArgv("etcdctl", args...) }
 	upgradeStreamArgv = func(_ func(string), name string, args ...string) (string, error) {
 		return r.record(argv(name, args...))
 	}

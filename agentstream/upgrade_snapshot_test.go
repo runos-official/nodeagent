@@ -563,7 +563,15 @@ func TestEtcdStatusParsers(t *testing.T) {
 // T8, live captures: the outputs captured on a RunOS control plane parse to
 // the values read on the node (testdata/etcdctl/README.md names the origin).
 func TestEtcdStatusParsersReadTheLiveCaptures(t *testing.T) {
-	dir := filepath.Join("testdata", "etcdctl")
+	// The lab control plane (host etcdctl 3.4.30), and etcdctl 3.3.25 of Ubuntu
+	// 22.04 in API v3 mode (objective finding 433).
+	for _, dir := range []string{filepath.Join("testdata", "etcdctl"), filepath.Join("testdata", "etcdctl", "v3.3.25")} {
+		t.Run(dir, func(t *testing.T) { checkEtcdCaptures(t, dir) })
+	}
+}
+
+func checkEtcdCaptures(t *testing.T, dir string) {
+	t.Helper()
 	var want struct {
 		EndpointRevision int64  `json:"endpointRevision"`
 		EndpointDBSize   int64  `json:"endpointDbSize"`
@@ -1009,4 +1017,55 @@ func TestUpgradeSnapshotClearsStagingFilesOfAKilledSave(t *testing.T) {
 			t.Errorf("the kept snapshot changed: %q", b)
 		}
 	})
+}
+
+// Objective finding 433: etcdctl 3.3.25 (the Ubuntu 22.04 etcd-client) uses
+// API v2 unless ETCDCTL_API=3 is set, and then refuses every call of the
+// snapshot section ("Incorrect Usage", measured). The three calls go through
+// the production runner to a real child process here, a fake etcdctl on PATH
+// that records the environment it got.
+func TestUpgradeSnapshotEtcdctlRunsWithAPI3(t *testing.T) {
+	for _, parent := range []string{"unset", "2"} {
+		t.Run("parent ETCDCTL_API "+parent, func(t *testing.T) {
+			rec := &upgradeRecorder{target: "1.35.9"}
+			rec.install(t)
+			upgradeRunEtcdctl = commons.ExecuteEtcdctlTimeout // the production runner
+
+			bin := t.TempDir()
+			logFile := filepath.Join(bin, "calls.log")
+			script := "#!/bin/sh\n" +
+				"echo \"${ETCDCTL_API-unset}|${RUNOS_TEST_MARK-missing}|$*\" >> " + logFile + "\n" +
+				"case \" $* \" in\n" +
+				"  *\" endpoint status \"*) echo '" + fakeEndpointStatus + "';;\n" +
+				"  *\" snapshot save \"*) for a; do last=$a; done; printf 'etcd snapshot' > \"$last\"; echo saved;;\n" +
+				"  *\" snapshot status \"*) echo '" + fakeSnapshotStatus + "';;\n" +
+				"  *) exit 3;;\n" +
+				"esac\n"
+			if err := os.WriteFile(filepath.Join(bin, "etcdctl"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			t.Setenv("RUNOS_TEST_MARK", "kept")
+			t.Setenv("ETCDCTL_API", "2")
+			if parent == "unset" {
+				if err := os.Unsetenv("ETCDCTL_API"); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			got := runUpgrade(t, validUpgradeRequest())
+			calls := strings.Split(strings.TrimSpace(string(readFile(t, logFile))), "\n")
+			if len(calls) != 3 {
+				t.Fatalf("want 3 etcdctl calls, got %d: %q (result %+v)", len(calls), calls, got)
+			}
+			for i, want := range []string{"endpoint status", "snapshot save", "snapshot status"} {
+				if !strings.HasPrefix(calls[i], "3|kept|") || !strings.Contains(calls[i], want) {
+					t.Errorf("call %d = %q, want ETCDCTL_API=3, the parent environment, and %q", i, calls[i], want)
+				}
+			}
+			if !got.Success || got.PreUpgradeSnapshot == nil {
+				t.Errorf("result = %+v, want a success with a snapshot", got)
+			}
+		})
+	}
 }
