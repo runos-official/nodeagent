@@ -318,6 +318,75 @@ library reaches kubelet, containerd, haproxy and dnsmasq at the next node
 reboot or RunOS restart. The node shows a pending reboot after a libc6 or
 kernel update; the agent never reboots the node.
 
+### The Pre-upgrade etcd Snapshot
+
+On a control plane, the Kubernetes upgrade (`UPGRADE_NODE_K8S`) saves an etcd
+snapshot of the local member before it changes anything on the node. The
+snapshot is in `/var/lib/runos/etcd-snapshots`:
+
+- `pre-upgrade.db` is the snapshot. It has the size of the etcd database.
+- `pre-upgrade.json` holds its facts: `takenAt`, `revision`, `hash`,
+  `totalKey`, `sizeBytes`, `targetVersion`, `fromVersion`,
+  `reachedKubeadmUpgrade` and `upgradeCompleted`.
+
+**The snapshot holds every secret of the cluster.** The folder has mode 0700
+and the files have mode 0600, owned by root. The node already holds the same
+data in `/var/lib/etcd`. Do not copy the file off the node unless you protect
+it like the etcd data.
+
+The agent runs the host `etcdctl` (from the `etcd-client` package) with
+`ETCDCTL_API=3`, so etcdctl 3.3 of Ubuntu 22.04 works as well as 3.4 and
+later. The upgrade reads the member with `etcdctl endpoint status`, checks free space
+(1.2 times the database size plus 256 MiB), saves the snapshot with `etcdctl
+snapshot save` (at most 5 minutes), and verifies it with `etcdctl snapshot
+status`: the key count must be above zero and the revision not below the
+member revision. A failure at any point stops the upgrade with
+`failedStep: snapshot` and `changesMade: false`, before any package command.
+A failed save leaves the earlier snapshot and its facts as they were. Before
+the space check, and after a failed save or verification, the upgrade removes
+the staging files of the folder: `pre-upgrade.db.new`, the
+`pre-upgrade.db.new.part` file that etcdctl leaves when the 5 minute bound
+stops it, and temporary facts files of an interrupted write. A file left by a
+stopped save therefore never blocks a retry.
+
+**When the upgrade keeps the snapshot and when it replaces it.** The upgrade
+keeps the existing snapshot when all of these hold:
+
+- `pre-upgrade.json` exists,
+- its `targetVersion` is the target of the new request,
+- `reachedKubeadmUpgrade` is true (an earlier attempt started kubeadm), and
+- the installed `kubeadm` package is on the target version.
+
+`upgradeCompleted` plays no part. In every other case the upgrade takes a new
+snapshot and replaces the old one. A kept snapshot is verified against its
+facts with `etcdctl snapshot status` only; the upgrade does not call the live
+etcd for it, because after a failed kubeadm step the local member can be down.
+The reply reports it with `retained: true` and the `takenAt` of the first
+attempt. A retry days later keeps that old snapshot, so a restore from it
+loses every change since `takenAt`.
+
+The upgrade never deletes the snapshot. Only `runos uninstall` removes the
+folder. A worker node takes no snapshot.
+
+On a cluster with several control planes, each control plane takes its own
+snapshot when its turn comes. Only the snapshot of the first control plane is
+from before any change of the cluster.
+
+**A damaged snapshot or facts file.** When `pre-upgrade.json` cannot be read,
+or a kept snapshot does not match its facts, the upgrade stops at `snapshot`
+with nothing changed, and the message names the file. The upgrade does not
+replace the snapshot on its own, because it can be the only recovery point.
+To let the next upgrade take a new snapshot, remove both files by hand:
+
+```bash
+sudo rm /var/lib/runos/etcd-snapshots/pre-upgrade.db /var/lib/runos/etcd-snapshots/pre-upgrade.json
+```
+
+The upgrade reply also names the kubeadm manifest backup folder of the run in
+`kubeadmBackupDir`: the newest folder under `/etc/kubernetes/tmp` whose name
+starts with `kubeadm-backup-manifests-` and that kubeadm wrote during this
+run.
+
 ### Creating a Backup
 
 ```bash

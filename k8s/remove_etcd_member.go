@@ -2,8 +2,8 @@ package k8s
 
 import (
 	"fmt"
+	"github.com/runos-official/nodeagent/commons"
 	"github.com/runos-official/nodeagent/roslog"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -88,7 +88,7 @@ func RemoveEtcdMemberDirect(memberID string) error {
 	roslog.I("Removing etcd member", "id", memberID, "name", targetMember.Name)
 
 	// Step 4: Execute the removal command using direct etcdctl
-	cmd := exec.Command("etcdctl",
+	cmd := commons.EtcdctlCommand(
 		"--endpoints=https://127.0.0.1:2379",
 		"--cacert=/etc/kubernetes/pki/etcd/ca.crt",
 		"--cert=/etc/kubernetes/pki/etcd/peer.crt",
@@ -192,7 +192,7 @@ func moveLeadershipAwayFrom(targetID string) error {
 	}
 
 	roslog.I("Transferring etcd leadership before removal", "from", targetID, "to", transferee.ID)
-	output, err := exec.Command("etcdctl", buildMoveLeaderArgs(leaderEndpoint, transferee.ID)...).CombinedOutput()
+	output, err := commons.EtcdctlCommand(buildMoveLeaderArgs(leaderEndpoint, transferee.ID)...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("etcdctl move-leader to %s failed: %v, output: %s", transferee.ID, err, string(output))
 	}
@@ -259,7 +259,7 @@ func GetEtcdClusterInfo() (*EtcdClusterInfo, error) {
 
 // listEtcdMembersDirect returns the current list of etcd members using direct etcdctl
 func listEtcdMembersDirect() ([]EtcdMemberV2, error) {
-	cmd := exec.Command("etcdctl",
+	cmd := commons.EtcdctlCommand(
 		"--endpoints=https://127.0.0.1:2379",
 		"--cacert=/etc/kubernetes/pki/etcd/ca.crt",
 		"--cert=/etc/kubernetes/pki/etcd/peer.crt",
@@ -276,7 +276,7 @@ func listEtcdMembersDirect() ([]EtcdMemberV2, error) {
 
 // listEtcdMembersDirectExtended returns detailed etcd member information
 func listEtcdMembersDirectExtended() ([]EtcdMemberV2, error) {
-	cmd := exec.Command("etcdctl",
+	cmd := commons.EtcdctlCommand(
 		"--endpoints=https://127.0.0.1:2379",
 		"--cacert=/etc/kubernetes/pki/etcd/ca.crt",
 		"--cert=/etc/kubernetes/pki/etcd/peer.crt",
@@ -373,7 +373,7 @@ func getEtcdLeader() (string, error) {
 	}
 
 	// Check status of all endpoints
-	cmd := exec.Command("etcdctl",
+	cmd := commons.EtcdctlCommand(
 		"--endpoints="+strings.Join(endpoints, ","),
 		"--cacert=/etc/kubernetes/pki/etcd/ca.crt",
 		"--cert=/etc/kubernetes/pki/etcd/peer.crt",
@@ -410,7 +410,7 @@ func getEtcdLeader() (string, error) {
 // on its own `"Key" : value` line, so the values are read by name rather than
 // by fragile positional parsing of a rendered table.
 func getEtcdStatus() (clusterID, raftIndex string, dbSize int64, err error) {
-	cmd := exec.Command("etcdctl",
+	cmd := commons.EtcdctlCommand(
 		"--endpoints=https://127.0.0.1:2379",
 		"--cacert=/etc/kubernetes/pki/etcd/ca.crt",
 		"--cert=/etc/kubernetes/pki/etcd/peer.crt",
@@ -469,7 +469,7 @@ func getMemberHealth(clientURL string) string {
 		return "unknown"
 	}
 
-	cmd := exec.Command("etcdctl",
+	cmd := commons.EtcdctlCommand(
 		"--endpoints="+clientURL,
 		"--cacert=/etc/kubernetes/pki/etcd/ca.crt",
 		"--cert=/etc/kubernetes/pki/etcd/peer.crt",
@@ -489,7 +489,7 @@ func getMemberHealth(clientURL string) string {
 
 // checkEtcdHealthDirect verifies that the etcd cluster is healthy using direct etcdctl
 func checkEtcdHealthDirect() (bool, error) {
-	cmd := exec.Command("etcdctl",
+	cmd := commons.EtcdctlCommand(
 		"--endpoints=https://127.0.0.1:2379",
 		"--cacert=/etc/kubernetes/pki/etcd/ca.crt",
 		"--cert=/etc/kubernetes/pki/etcd/peer.crt",
