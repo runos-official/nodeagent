@@ -1,0 +1,619 @@
+package autosecurity
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/runos-official/nodeagent/uc/patchfacts"
+)
+
+var policyPaths = []string{patchfacts.PathRunOSUnattendedUpgrades, patchfacts.PathRunOSAutoUpgrades, patchfacts.PathRunOSNeedrestart}
+
+const (
+	maskCall   = "run systemctl mask apt-daily.timer apt-daily.service apt-daily-upgrade.timer apt-daily-upgrade.service unattended-upgrades.service"
+	stopCall   = "run systemctl stop apt-daily.timer apt-daily-upgrade.timer"
+	unmaskCall = "run systemctl unmask apt-daily.timer apt-daily.service apt-daily-upgrade.timer apt-daily-upgrade.service unattended-upgrades.service"
+	enableCall = "run systemctl enable --now apt-daily.timer apt-daily-upgrade.timer"
+	dumpCall   = "run apt-config dump Unattended-Upgrade APT::Periodic"
+	readCall   = "run apt-config dump APT::Periodic"
+)
+
+func apply(t *testing.T, f *fakeNode, req Request) Reply {
+	t.Helper()
+	return f.node().Apply(context.Background(), req)
+}
+
+func wantResult(t *testing.T, r Reply, result, code string) {
+	t.Helper()
+	if r.Result != result {
+		t.Fatalf("result = %q (reason %q), want %q", r.Result, r.Reason, result)
+	}
+	if code == "" {
+		return
+	}
+	if !strings.HasPrefix(r.Reason, code+": ") {
+		t.Fatalf("reason = %q, want it to start with %q", r.Reason, code+": ")
+	}
+}
+
+// T1. On, from masked: exactly the three RunOS files are written; the mask
+// comes before the first write; the apt-config check comes after the writes
+// and before the unmask; the last call is the classifier read.
+func TestOnFromMaskedWritesThreeFilesThenUnmasks(t *testing.T) {
+	f := newMaskedNode(t)
+	r := apply(t, f, Request{Enabled: true})
+	wantResult(t, r, ResultApplied, "")
+	if r.AutomaticUpdateUnitState != patchfacts.UnitStateRunOSManaged {
+		t.Errorf("state = %q, want runos_managed", r.AutomaticUpdateUnitState)
+	}
+	if r.KernelPackagesExcluded == nil || *r.KernelPackagesExcluded {
+		t.Errorf("kernelPackagesExcluded = %v, want false for a node with no GPU", r.KernelPackagesExcluded)
+	}
+
+	var written []string
+	for _, c := range f.calls {
+		if p, ok := strings.CutPrefix(c, "write "); ok {
+			written = append(written, p)
+		}
+	}
+	slices.Sort(written)
+	want := slices.Clone(policyPaths)
+	slices.Sort(want)
+	if !slices.Equal(written, want) {
+		t.Errorf("written = %v, want exactly %v", written, want)
+	}
+
+	mask, firstWrite, dump := f.index(maskCall), f.index("write "), f.index(dumpCall)
+	lastWrite := -1
+	for i, c := range f.calls {
+		if strings.HasPrefix(c, "write ") {
+			lastWrite = i
+		}
+	}
+	unmask, enable := f.index(unmaskCall), f.index(enableCall)
+	if f.index(stopCall) < 0 || f.index(stopCall) > mask {
+		t.Errorf("the timers are not stopped before the mask: %v", f.calls)
+	}
+	if !(mask >= 0 && mask < firstWrite) {
+		t.Errorf("the mask (%d) does not come before the first write (%d): %v", mask, firstWrite, f.calls)
+	}
+	if !(dump > lastWrite && dump < unmask) {
+		t.Errorf("the apt-config check (%d) is not between the last write (%d) and the unmask (%d): %v", dump, lastWrite, unmask, f.calls)
+	}
+	if !(unmask < enable) {
+		t.Errorf("the unmask (%d) does not come before the enable (%d): %v", unmask, enable, f.calls)
+	}
+	var lastRun string
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, "run ") {
+			lastRun = c
+		}
+	}
+	if lastRun != readCall {
+		t.Errorf("the last command is %q, want the classifier read %q", lastRun, readCall)
+	}
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, "run systemctl stop") && strings.Contains(c, ".service") {
+			t.Errorf("on stopped a service: %q", c)
+		}
+	}
+}
+
+// T2. Off, from runos_managed: the mask comes before the first removal;
+// exactly the three paths are removed; no stop call names a service.
+func TestOffFromManagedMasksThenRemoves(t *testing.T) {
+	f := newManagedNode(t, false, false)
+	r := apply(t, f, Request{Enabled: false})
+	wantResult(t, r, ResultApplied, "")
+	if r.AutomaticUpdateUnitState != patchfacts.UnitStateMasked {
+		t.Errorf("state = %q, want masked", r.AutomaticUpdateUnitState)
+	}
+	if r.KernelPackagesExcluded != nil {
+		t.Errorf("kernelPackagesExcluded = %v, want null with no policy file", *r.KernelPackagesExcluded)
+	}
+	mask, firstRemove := f.index(maskCall), f.index("remove ")
+	if !(mask >= 0 && mask < firstRemove) {
+		t.Errorf("the mask (%d) does not come before the first removal (%d): %v", mask, firstRemove, f.calls)
+	}
+	var removed []string
+	for _, c := range f.calls {
+		if p, ok := strings.CutPrefix(c, "remove "); ok {
+			removed = append(removed, p)
+		}
+	}
+	slices.Sort(removed)
+	want := slices.Clone(policyPaths)
+	slices.Sort(want)
+	if !slices.Equal(removed, want) {
+		t.Errorf("removed = %v, want exactly %v", removed, want)
+	}
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, "run systemctl stop") && strings.Contains(c, ".service") {
+			t.Errorf("off stopped a service: %q", c)
+		}
+	}
+	for _, p := range []string{"/etc/apt/apt.conf.d/20auto-upgrades", "/etc/apt/apt.conf.d/50unattended-upgrades", "/etc/apt/apt.conf.d/10periodic"} {
+		if string(f.files[p]) != stockAptConf[p] {
+			t.Errorf("off changed the Ubuntu file %s", p)
+		}
+	}
+}
+
+// T3. A hand-set node is refused for on and for off, with zero writes and
+// zero unit calls.
+func TestHandSetNodeIsRefused(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		f := newHandSetNode(t)
+		r := apply(t, f, Request{Enabled: enabled})
+		wantResult(t, r, ResultRefused, "")
+		if r.AutomaticUpdateUnitState != patchfacts.UnitStateEnabledOutsideRunOS {
+			t.Errorf("enabled=%t: state = %q, want enabled_outside_runos", enabled, r.AutomaticUpdateUnitState)
+		}
+		if got := f.changes(); len(got) != 0 {
+			t.Errorf("enabled=%t: the refusal changed the node: %v", enabled, got)
+		}
+	}
+}
+
+// T4. A failure after the file write leaves the five units masked and reports
+// failed with the named code.
+func TestFailureAfterWriteLeavesUnitsMasked(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(f *fakeNode)
+		code  string
+	}{{
+		name: "a later apt file of the node owner adds an origin",
+		setup: func(f *fakeNode) {
+			f.files["/etc/apt/apt.conf.d/60owner"] = []byte("Unattended-Upgrade::Allowed-Origins {\n\t\"${distro_id}:${distro_codename}-updates\";\n};\n")
+		},
+		code: ReasonEffectiveConfigMismatch,
+	}, {
+		name:  "the effective configuration cannot be read",
+		setup: func(f *fakeNode) { f.fail["apt-config dump Unattended-Upgrade"] = errors.New("exit status 100") },
+		code:  ReasonEffectiveConfigMismatch,
+	}, {
+		name:  "the unmask fails",
+		setup: func(f *fakeNode) { f.fail["systemctl unmask"] = errors.New("exit status 1") },
+		code:  ReasonUnitChangeFailed,
+	}, {
+		name:  "the timer enable fails",
+		setup: func(f *fakeNode) { f.fail["systemctl enable"] = errors.New("exit status 1") },
+		code:  ReasonUnitChangeFailed,
+	}, {
+		name:  "the read-back differs",
+		setup: func(f *fakeNode) { f.unitStateAfterEnable = "disabled" },
+		code:  ReasonReadbackMismatch,
+	}, {
+		name:  "a file write fails",
+		setup: func(f *fakeNode) { f.failWrite[patchfacts.PathRunOSNeedrestart] = errors.New("read-only file system") },
+		code:  ReasonWriteFailed,
+	}}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newMaskedNode(t)
+			tc.setup(f)
+			r := apply(t, f, Request{Enabled: true})
+			wantResult(t, r, ResultFailed, tc.code)
+			if !f.unitsMasked() {
+				t.Errorf("the units are not all masked after the failure: %+v", f.units)
+			}
+			if r.AutomaticUpdateUnitState != patchfacts.UnitStateMasked {
+				t.Errorf("state = %q, want masked", r.AutomaticUpdateUnitState)
+			}
+		})
+	}
+}
+
+// T4, from a managed node: a failed rewrite also ends masked.
+func TestFailedRewriteOfManagedNodeEndsMasked(t *testing.T) {
+	f := newManagedNode(t, false, false)
+	f.fail["systemctl unmask"] = errors.New("exit status 1")
+	r := apply(t, f, Request{Enabled: true})
+	wantResult(t, r, ResultFailed, ReasonUnitChangeFailed)
+	if !f.unitsMasked() {
+		t.Errorf("the units are not all masked: %+v", f.units)
+	}
+}
+
+// No change while an automatic install runs, in either direction. A masked
+// unit loads as /dev/null, so systemd gives a running oneshot install the
+// default 90 second start timeout and kills it (measured on a lab node:
+// TimeoutStartUSec=infinity unmasked, 1min 30s masked, and a run masked
+// 2 seconds after its start got SIGTERM at 91 seconds, during dpkg).
+// Removing the needrestart drop-in during a run would also let the rest of
+// the run restart the RunOS services.
+func TestNoChangeWhileAnInstallRuns(t *testing.T) {
+	for _, active := range []string{"active", "activating"} {
+		for _, enabled := range []bool{true, false} {
+			f := newManagedNode(t, false, false)
+			f.units["apt-daily-upgrade.service"].active = active
+			r := apply(t, f, Request{Enabled: enabled})
+			wantResult(t, r, ResultFailed, ReasonInstallRunning)
+			if got := f.changes(); len(got) != 0 {
+				t.Errorf("%s enabled=%t: the node changed during a run: %v", active, enabled, got)
+			}
+			if r.AutomaticUpdateUnitState != patchfacts.UnitStateRunOSManaged {
+				t.Errorf("%s enabled=%t: state = %q, want runos_managed", active, enabled, r.AutomaticUpdateUnitState)
+			}
+		}
+	}
+	// After the run, off goes through.
+	f := newManagedNode(t, false, false)
+	f.units["apt-daily-upgrade.service"].active = "inactive"
+	wantResult(t, apply(t, f, Request{Enabled: false}), ResultApplied, "")
+}
+
+// A run that starts between the check and the mask is never left masked: the
+// agent unmasks the unit at once, so the run keeps its unbounded timeout.
+func TestMaskNeverLeavesARunningInstallMasked(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		f := newManagedNode(t, false, false)
+		f.after = map[string]func(){stopCall: func() { f.units["apt-daily-upgrade.service"].active = "active" }}
+		r := apply(t, f, Request{Enabled: enabled})
+		wantResult(t, r, ResultFailed, ReasonInstallRunning)
+		u := f.units["apt-daily-upgrade.service"]
+		if u.load == "masked" {
+			t.Errorf("enabled=%t: the running install is left masked: %+v", enabled, u)
+		}
+		if u.active != "active" {
+			t.Errorf("enabled=%t: the running install was stopped: %+v", enabled, u)
+		}
+		if f.index("write ") >= 0 || f.index("remove ") >= 0 {
+			t.Errorf("enabled=%t: a file changed: %v", enabled, f.calls)
+		}
+	}
+}
+
+// The re-mask after a failure skips a running install too.
+func TestRemaskSkipsARunningInstall(t *testing.T) {
+	f := newMaskedNode(t)
+	f.unitStateAfterEnable = "disabled"
+	// The timer enable starts a missed run at once (Persistent=true).
+	f.after = map[string]func(){enableCall: func() { f.units["apt-daily-upgrade.service"].active = "active" }}
+	r := apply(t, f, Request{Enabled: true})
+	wantResult(t, r, ResultFailed, ReasonReadbackMismatch)
+	if !strings.Contains(r.Reason, "apt-daily-upgrade.service") {
+		t.Errorf("reason %q does not say that the running install stays unmasked", r.Reason)
+	}
+	if f.units["apt-daily-upgrade.service"].load == "masked" {
+		t.Error("the re-mask masked a running install")
+	}
+	for _, name := range []string{"apt-daily.timer", "apt-daily.service", "apt-daily-upgrade.timer", "unattended-upgrades.service"} {
+		if f.units[name].load != "masked" {
+			t.Errorf("%s is not masked after the failure", name)
+		}
+	}
+}
+
+// A mask failure on off removes nothing.
+func TestOffMaskFailureRemovesNothing(t *testing.T) {
+	f := newManagedNode(t, false, false)
+	f.fail["systemctl mask"] = errors.New("exit status 1")
+	r := apply(t, f, Request{Enabled: false})
+	wantResult(t, r, ResultFailed, ReasonMaskFailed)
+	if f.index("remove ") >= 0 {
+		t.Errorf("off removed a file after a failed mask: %v", f.calls)
+	}
+}
+
+// T5. The gate table: one row per cell. An unmarked file is never replaced or
+// removed.
+func TestGateTable(t *testing.T) {
+	valid := func(p string) patchfacts.PolicyFileStatus {
+		return patchfacts.PolicyFileStatus{Path: p, Kind: patchfacts.PolicyFileValid}
+	}
+	absent := func(p string) patchfacts.PolicyFileStatus {
+		return patchfacts.PolicyFileStatus{Path: p, Kind: patchfacts.PolicyFileAbsent}
+	}
+	allAbsent := []patchfacts.PolicyFileStatus{absent(policyPaths[0]), absent(policyPaths[1]), absent(policyPaths[2])}
+	allValid := []patchfacts.PolicyFileStatus{valid(policyPaths[0]), valid(policyPaths[1]), valid(policyPaths[2])}
+	unmarked := []patchfacts.PolicyFileStatus{{Path: policyPaths[0], Kind: patchfacts.PolicyFileUnmarked, Detail: "no ownership line"}, absent(policyPaths[1]), absent(policyPaths[2])}
+	unreadable := []patchfacts.PolicyFileStatus{{Path: policyPaths[0], Kind: patchfacts.PolicyFileUnreadable, Detail: "permission denied"}, absent(policyPaths[1]), absent(policyPaths[2])}
+	modified := []patchfacts.PolicyFileStatus{{Path: policyPaths[0], Kind: patchfacts.PolicyFileModified}, valid(policyPaths[1]), valid(policyPaths[2])}
+
+	rows := []struct {
+		name   string
+		r      patchfacts.AutomaticUpdates
+		result string
+		code   string
+	}{
+		{"enabled outside RunOS", patchfacts.AutomaticUpdates{State: patchfacts.UnitStateEnabledOutsideRunOS, UnitsRead: true, Files: allAbsent}, ResultRefused, ""},
+		{"unknown, an unmarked file", patchfacts.AutomaticUpdates{State: patchfacts.UnitStateUnknown, UnitsRead: true, Files: unmarked}, ResultFailed, ReasonUnmarkedFile},
+		{"masked, an unmarked file", patchfacts.AutomaticUpdates{State: patchfacts.UnitStateMasked, UnitsRead: true, Files: unmarked}, ResultFailed, ReasonUnmarkedFile},
+		{"unknown, no RunOS file", patchfacts.AutomaticUpdates{State: patchfacts.UnitStateUnknown, Reason: "units_install_nothing: x", UnitsRead: true, Files: allAbsent}, ResultFailed, ReasonStateUnknown},
+		{"unknown, the unit read failed", patchfacts.AutomaticUpdates{State: patchfacts.UnitStateUnknown, Reason: "systemctl show failed", UnitsRead: false, Files: allAbsent}, ResultFailed, ReasonStateUnreadable},
+		{"unknown, a file read failed", patchfacts.AutomaticUpdates{State: patchfacts.UnitStateUnknown, UnitsRead: true, Files: unreadable}, ResultFailed, ReasonStateUnreadable},
+		{"masked", patchfacts.AutomaticUpdates{State: patchfacts.UnitStateMasked, UnitsRead: true, Files: allAbsent}, "", ""},
+		{"runos_managed", patchfacts.AutomaticUpdates{State: patchfacts.UnitStateRunOSManaged, UnitsRead: true, Files: allValid}, "", ""},
+		{"unknown with RunOS files", patchfacts.AutomaticUpdates{State: patchfacts.UnitStateUnknown, UnitsRead: true, Files: modified}, "", ""},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			result, reason := gate(row.r)
+			if result != row.result {
+				t.Fatalf("result = %q (%q), want %q", result, reason, row.result)
+			}
+			if row.code != "" && !strings.HasPrefix(reason, row.code+": ") {
+				t.Errorf("reason = %q, want code %q", reason, row.code)
+			}
+			if row.result == "" && reason != "" {
+				t.Errorf("a passing gate gave reason %q", reason)
+			}
+		})
+	}
+}
+
+// T5 on the node: an unmarked file at a RunOS path is never replaced (on) or
+// removed (off), whatever the units say.
+func TestUnmarkedFileIsNeverTouched(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		f := newMaskedNode(t)
+		f.files[patchfacts.PathRunOSNeedrestart] = []byte("# the node owner wrote this\n")
+		r := apply(t, f, Request{Enabled: enabled})
+		wantResult(t, r, ResultFailed, ReasonUnmarkedFile)
+		if got := f.changes(); len(got) != 0 {
+			t.Errorf("enabled=%t: the node changed: %v", enabled, got)
+		}
+		if string(f.files[patchfacts.PathRunOSNeedrestart]) != "# the node owner wrote this\n" {
+			t.Errorf("enabled=%t: the unmarked file changed", enabled)
+		}
+	}
+}
+
+// Other refusals before any write.
+func TestRefusalsBeforeAnyWrite(t *testing.T) {
+	t.Run("unattended-upgrades is not installed", func(t *testing.T) {
+		f := newMaskedNode(t)
+		f.noUU = true
+		r := apply(t, f, Request{Enabled: true})
+		wantResult(t, r, ResultFailed, ReasonNotInstalled)
+		if got := f.changes(); len(got) != 0 {
+			t.Errorf("the node changed: %v", got)
+		}
+	})
+	t.Run("busy", func(t *testing.T) {
+		f := newMaskedNode(t)
+		f.busy = true
+		r := apply(t, f, Request{Enabled: true})
+		wantResult(t, r, ResultFailed, ReasonBusy)
+		if got := f.changes(); len(got) != 0 {
+			t.Errorf("the node changed: %v", got)
+		}
+		if r.AutomaticUpdateUnitState != patchfacts.UnitStateMasked {
+			t.Errorf("state = %q, want the fresh read masked", r.AutomaticUpdateUnitState)
+		}
+	})
+	t.Run("a symbolic link at a RunOS path", func(t *testing.T) {
+		f := newMaskedNode(t)
+		f.symlinks[patchfacts.PathRunOSAutoUpgrades] = true
+		r := apply(t, f, Request{Enabled: true})
+		wantResult(t, r, ResultFailed, ReasonWriteFailed)
+		if !f.unitsMasked() {
+			t.Errorf("the units are not masked")
+		}
+		if f.index("write "+patchfacts.PathRunOSAutoUpgrades) >= 0 {
+			t.Errorf("the writer replaced a symbolic link")
+		}
+	})
+}
+
+// On is idempotent: a second on and a second off give the same state.
+func TestOnAndOffAreRepeatable(t *testing.T) {
+	f := newMaskedNode(t)
+	for i := 0; i < 2; i++ {
+		wantResult(t, apply(t, f, Request{Enabled: true}), ResultApplied, "")
+	}
+	for i := 0; i < 2; i++ {
+		r := apply(t, f, Request{Enabled: false})
+		wantResult(t, r, ResultApplied, "")
+		if r.AutomaticUpdateUnitState != patchfacts.UnitStateMasked {
+			t.Errorf("state = %q, want masked", r.AutomaticUpdateUnitState)
+		}
+	}
+	for _, p := range policyPaths {
+		if _, ok := f.files[p]; ok {
+			t.Errorf("%s still exists after off", p)
+		}
+	}
+}
+
+// The exclusion follows the GPU probe and the force flag.
+func TestOnKernelExclusionFollowsProbeAndForce(t *testing.T) {
+	for _, tc := range []struct {
+		gpu   string
+		force bool
+		want  bool
+	}{
+		{patchfacts.GPUAbsent, false, false},
+		{patchfacts.GPUPresent, false, true},
+		{patchfacts.GPUUnknown, false, true},
+		{patchfacts.GPUAbsent, true, true},
+	} {
+		f := newMaskedNode(t)
+		f.gpu = tc.gpu
+		r := apply(t, f, Request{Enabled: true, ForceKernelExclusion: tc.force})
+		wantResult(t, r, ResultApplied, "")
+		if r.KernelPackagesExcluded == nil || *r.KernelPackagesExcluded != tc.want {
+			t.Errorf("gpu=%s force=%t: kernelPackagesExcluded = %v, want %t", tc.gpu, tc.force, r.KernelPackagesExcluded, tc.want)
+		}
+		if got := storedForce(f.files[patchfacts.PathRunOSUnattendedUpgrades]); got != tc.force {
+			t.Errorf("gpu=%s force=%t: the stored forced value is %t", tc.gpu, tc.force, got)
+		}
+	}
+}
+
+// T11. The payload: a valid payload gives a K2 reply for each result; an
+// absent or non-boolean enabled gives invalid_payload; a payload that is not
+// JSON gives an error.
+func TestApplyPayload(t *testing.T) {
+	ctx := context.Background()
+	t.Run("applied", func(t *testing.T) {
+		f := newMaskedNode(t)
+		r, err := f.node().ApplyPayload(ctx, []byte(`{"enabled":true}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantResult(t, r, ResultApplied, "")
+	})
+	t.Run("refused", func(t *testing.T) {
+		f := newHandSetNode(t)
+		r, err := f.node().ApplyPayload(ctx, []byte(`{"enabled":false,"forceKernelExclusion":true}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantResult(t, r, ResultRefused, "")
+	})
+	t.Run("failed", func(t *testing.T) {
+		f := newMaskedNode(t)
+		f.noUU = true
+		r, err := f.node().ApplyPayload(ctx, []byte(`{"enabled":true}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantResult(t, r, ResultFailed, ReasonNotInstalled)
+	})
+	for _, payload := range []string{`{}`, `{"enabled":"true"}`, `{"enabled":null}`, `{"enabled":true,"forceKernelExclusion":1}`, `[]`} {
+		t.Run("invalid "+payload, func(t *testing.T) {
+			f := newMaskedNode(t)
+			r, err := f.node().ApplyPayload(ctx, []byte(payload))
+			if err != nil {
+				t.Fatalf("an invalid payload gave an error %v, want a K2 reply", err)
+			}
+			wantResult(t, r, ResultFailed, ReasonInvalidPayload)
+			if r.AutomaticUpdateUnitState != patchfacts.UnitStateMasked {
+				t.Errorf("state = %q, want masked", r.AutomaticUpdateUnitState)
+			}
+			if got := f.changes(); len(got) != 0 {
+				t.Errorf("the node changed: %v", got)
+			}
+		})
+	}
+	t.Run("not JSON", func(t *testing.T) {
+		f := newMaskedNode(t)
+		if _, err := f.node().ApplyPayload(ctx, []byte(`enabled=true`)); err == nil {
+			t.Fatal("a payload that is not JSON gave no error")
+		}
+	})
+}
+
+// T12. A second apply waits for the lock, and gives busy after the bound.
+func TestFileLockWaitsThenBusy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "auto-security.lock")
+	lock := NewFileLock(path, 300*time.Millisecond)
+	unlock, err := lock(context.Background())
+	if err != nil {
+		t.Fatalf("first lock: %v", err)
+	}
+	start := time.Now()
+	if _, err := lock(context.Background()); !errors.Is(err, ErrBusy) {
+		t.Fatalf("second lock: err = %v, want ErrBusy", err)
+	}
+	if waited := time.Since(start); waited < 250*time.Millisecond {
+		t.Errorf("the second lock gave busy after %s, want it to wait for the bound", waited)
+	}
+
+	released := make(chan struct{})
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		unlock()
+		close(released)
+	}()
+	unlock2, err := lock(context.Background())
+	if err != nil {
+		t.Fatalf("a lock after the release: %v", err)
+	}
+	<-released
+	unlock2()
+}
+
+// T13. The agent start check.
+func TestStartCheck(t *testing.T) {
+	ctx := context.Background()
+	t.Run("managed, the probe changed, rewrites", func(t *testing.T) {
+		f := newManagedNode(t, false, false)
+		f.gpu = patchfacts.GPUPresent
+		changed, r := f.node().StartCheck(ctx)
+		if !changed {
+			t.Fatal("the start check did not rewrite the policy")
+		}
+		wantResult(t, r, ResultApplied, "")
+		if r.KernelPackagesExcluded == nil || !*r.KernelPackagesExcluded {
+			t.Errorf("kernelPackagesExcluded = %v, want true", r.KernelPackagesExcluded)
+		}
+	})
+	t.Run("managed, the same result, writes nothing", func(t *testing.T) {
+		f := newManagedNode(t, true, false)
+		f.gpu = patchfacts.GPUUnknown
+		changed, _ := f.node().StartCheck(ctx)
+		if changed || len(f.changes()) != 0 {
+			t.Errorf("changed=%t, changes %v, want none", changed, f.changes())
+		}
+	})
+	t.Run("a stored forced value survives the rewrite", func(t *testing.T) {
+		// A node where the stored value says forced, and the declaration
+		// says not excluded: the exclusion must change, and the rewrite
+		// keeps the forced value although the probe reads absent.
+		f := newManagedNode(t, false, false)
+		f.gpu = patchfacts.GPUAbsent
+		f.files[patchfacts.PathRunOSUnattendedUpgrades] = mustRenderOne(t, false, true)
+		changed, r := f.node().StartCheck(ctx)
+		if !changed {
+			t.Fatal("the start check did not rewrite the policy")
+		}
+		wantResult(t, r, ResultApplied, "")
+		if !storedForce(f.files[patchfacts.PathRunOSUnattendedUpgrades]) {
+			t.Error("the stored forced value was lost")
+		}
+		if r.KernelPackagesExcluded == nil || !*r.KernelPackagesExcluded {
+			t.Errorf("kernelPackagesExcluded = %v, want true", r.KernelPackagesExcluded)
+		}
+	})
+	for name, f := range map[string]*fakeNode{"masked": newMaskedNode(t), "hand-set": newHandSetNode(t)} {
+		t.Run(name+" writes nothing", func(t *testing.T) {
+			f.gpu = patchfacts.GPUPresent
+			changed, _ := f.node().StartCheck(ctx)
+			if changed || len(f.changes()) != 0 {
+				t.Errorf("changed=%t, changes %v, want none", changed, f.changes())
+			}
+		})
+	}
+}
+
+// mustRenderOne renders the apt policy file with any declaration pair and a
+// valid ownership line. Render never produces excluded=false with
+// forced=true, because forced implies excluded. The start check must still
+// repair such a file.
+func mustRenderOne(t *testing.T, excluded, forced bool) []byte {
+	t.Helper()
+	body := []byte(renderUnattendedBody(excluded, forced))
+	line, err := patchfacts.OwnershipLine(patchfacts.PathRunOSUnattendedUpgrades, patchfacts.PolicyFormat, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append([]byte(line+"\n"), body...)
+}
+
+// Status reads and changes nothing.
+func TestStatusChangesNothing(t *testing.T) {
+	f := newManagedNode(t, true, true)
+	f.gpu = patchfacts.GPUAbsent
+	s := f.node().Status()
+	if len(f.changes()) != 0 {
+		t.Errorf("status changed the node: %v", f.changes())
+	}
+	if s.AutomaticUpdateUnitState != patchfacts.UnitStateRunOSManaged || s.GPUPresence != patchfacts.GPUAbsent || s.AutoUpdateCapability != patchfacts.AutoUpdateCapability {
+		t.Errorf("status = %+v", s)
+	}
+	if s.KernelExclusionForced == nil || !*s.KernelExclusionForced || s.KernelPackagesExcluded == nil || !*s.KernelPackagesExcluded {
+		t.Errorf("status = %+v, want excluded and forced", s)
+	}
+	if s.AutoUpdatePolicyVersion == nil || *s.AutoUpdatePolicyVersion != patchfacts.PolicyFormat {
+		t.Errorf("policy version = %v", s.AutoUpdatePolicyVersion)
+	}
+}

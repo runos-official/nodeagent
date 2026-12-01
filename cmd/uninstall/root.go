@@ -54,7 +54,7 @@ that were installed by nodeward. This is DESTRUCTIVE: it wipes Kubernetes
 			}
 		}
 
-		uninstallErr := commons.Uninstall(true)
+		uninstallErr := uninstallWith(removeAutoSecurityPolicy, commons.Uninstall)
 		if uninstallErr != nil {
 			// A partial wipe must NOT look identical to a clean one: surface the
 			// exact load-bearing steps that failed.

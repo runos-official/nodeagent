@@ -251,6 +251,13 @@ func (c *Collector) collectHeldPackages(rec *Record) (map[string]bool, bool) {
 }
 
 func (c *Collector) collectUnitState(rec *Record) {
+	c.readUnitState(rec)
+}
+
+// readUnitState fills the automatic update fields of rec and returns the three
+// policy file reads. The second result is false when a unit read or the apt
+// periodic read failed.
+func (c *Collector) readUnitState(rec *Record) ([]policyFile, bool) {
 	rec.AutomaticUpdateUnitState = UnitStateUnknown
 
 	// The policy files are read first and on their own, so the two policy
@@ -267,12 +274,12 @@ func (c *Collector) collectUnitState(rec *Record) {
 		out, err := c.exec(cmdSystemctlShow, unit)
 		if err != nil {
 			rec.noteFieldError("automaticUpdateUnitState", fmt.Sprintf("systemctl show %s failed: %v", unit, err))
-			return
+			return files, false
 		}
 		st, err := parseUnitState(out)
 		if err != nil {
 			rec.noteFieldError("automaticUpdateUnitState", fmt.Sprintf("systemctl show %s: %v", unit, err))
-			return
+			return files, false
 		}
 		if st.id == "" {
 			// The ownership rule names a unit by its id, so a reply with no Id
@@ -285,13 +292,14 @@ func (c *Collector) collectUnitState(rec *Record) {
 	periodicOut, err := c.exec(cmdAptConfigPeriodic)
 	if err != nil {
 		rec.noteFieldError("automaticUpdateUnitState", fmt.Sprintf("apt-config dump APT::Periodic failed: %v", err))
-		return
+		return files, false
 	}
 	state, reason := decideUnitState(states, parseAptConfig(periodicOut), files)
 	rec.AutomaticUpdateUnitState = state
 	if reason != "" {
 		rec.noteFieldError("automaticUpdateUnitState", reason)
 	}
+	return files, true
 }
 
 // refreshMetadata runs the one writing row, on a slow pass only, and only when

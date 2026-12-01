@@ -25,6 +25,7 @@ runos [command] [flags]
 - `kubeproxy` - Manage the local HAProxy Kubernetes API proxy
 - `etcd` - Manage etcd cluster membership
 - `maintenance packages` - Move held runtime packages to a newer revision of the same version
+- `maintenance auto-security on|off|status` - Turn the RunOS automatic security updates on or off on this node, or show their state
 - `set-config <key> <value>` - Set and persist a configuration value
 
 ## Available Commands
@@ -623,6 +624,36 @@ none.
 **Result reasons:** `dry-run`, `install-failed`, `install-unverified`,
 `lock-timeout`, `no-candidate`, `not-installed`, `not-newer-revision`,
 `unhold-failed` and `unreadable-version`.
+
+---
+
+### `maintenance auto-security`
+
+Turn the RunOS automatic security updates on or off on this node, or show
+their state. The node agent runs the same code when RunOS sends the
+instruction `SET_AUTOMATIC_SECURITY_UPDATES`.
+
+```bash
+sudo runos maintenance auto-security on [--force-kernel-exclusion=<true|false>] [--json]
+sudo runos maintenance auto-security off [--json]
+runos maintenance auto-security status [--json]
+```
+
+**Subcommands:**
+- `on` - Write the three RunOS policy files, check the merged apt configuration, then unmask the five automatic package units and enable `apt-daily.timer` and `apt-daily-upgrade.timer`.
+- `off` - Stop the two timers, mask the five units, then remove the RunOS policy files.
+- `status` - Print the automatic update state, the policy format, the kernel exclusion, the stored forced value, the GPU probe result and the capability. It changes nothing and does not need root.
+
+**Flags:**
+- `--force-kernel-exclusion` - `on` only. Keep kernel and GPU driver packages out of automatic installs whatever the GPU probe says. Without the flag, `on` keeps the value that the policy file holds, and `false` on a node with no policy file.
+- `--json` - Write one JSON object to standard output.
+
+**Result:** `on` and `off` print the result (`applied`, `refused_set_outside_runos` or `failed`), the state that the node reads after the change, and for `failed` a reason. The exit code is non-zero unless the result is `applied`. After `on` or `off`, the command asks the running agent to send a patch facts report.
+
+**Refusals:** A node whose automatic updates somebody turned on outside RunOS is refused, and nothing on it changes. A file at a RunOS policy path that has no RunOS ownership line is never replaced or removed. `docs/maintenance.md` lists the reason codes.
+
+The cluster setting in RunOS is the authority. When this node differs from the
+setting, RunOS sends its own value again.
 
 ---
 

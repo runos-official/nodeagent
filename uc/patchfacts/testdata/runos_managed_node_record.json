@@ -42,7 +42,7 @@
   "lastPackageRunAt": "2026-11-02T21:50:16Z",
   "bootTime": "2026-11-03T10:15:29Z",
   "automaticUpdateUnitState": "runos_managed",
-  "autoUpdateCapability": 0,
+  "autoUpdateCapability": 1,
   "autoUpdatePolicyPresent": true,
   "autoUpdatePolicyVersion": 1,
   "kernelPackagesExcluded": true,
