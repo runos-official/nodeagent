@@ -15,22 +15,48 @@ import (
 // It returns the PATH to use and the log file.
 func fakeAptTools(t *testing.T, installed, failFor []string) (string, string) {
 	t.Helper()
+	states := map[string]string{}
+	for _, p := range installed {
+		states[p] = "installed"
+	}
+	path, logFile, _ := fakeDpkgStates(t, states, failFor, nil)
+	return path, logFile
+}
+
+// fakeDpkgStates puts a fake dpkg-query and apt-mark first on PATH.
+// dpkg-query prints the status in states for a known name and fails for any
+// other name, like dpkg-query on a name it does not know. apt-mark keeps the
+// hold selections in a file: hold and unhold change it and append their
+// arguments to a log, showhold prints it. apt-mark fails with 100 for a name in
+// failFor, and reports success without changing the selection for a name in
+// lieFor. It returns the PATH, the log file and the selections file.
+func fakeDpkgStates(t *testing.T, states map[string]string, failFor, lieFor []string) (string, string, string) {
+	t.Helper()
 	dir := t.TempDir()
 	logFile := filepath.Join(dir, "apt-mark.log")
-	dpkg := "#!/bin/sh\n" +
-		"for a in \"$@\"; do last=$a; done\n" +
-		"case \" " + strings.Join(installed, " ") + " \" in *\" $last \"*) printf installed; exit 0;; esac\n" +
-		"exit 1\n"
+	heldFile := filepath.Join(dir, "held")
+	if err := os.WriteFile(heldFile, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dpkg := "#!/bin/sh\nfor a in \"$@\"; do last=$a; done\ncase \"$last\" in\n"
+	for name, state := range states {
+		dpkg += "  " + name + ") printf '%s' " + state + "; exit 0;;\n"
+	}
+	dpkg += "esac\necho \"dpkg-query: no packages found matching $last\" >&2\nexit 1\n"
 	aptMark := "#!/bin/sh\n" +
+		"if [ \"$1\" = showhold ]; then cat " + heldFile + "; exit 0; fi\n" +
 		"echo \"$@\" >> " + logFile + "\n" +
 		"case \" " + strings.Join(failFor, " ") + " \" in *\" $2 \"*) exit 100;; esac\n" +
+		"case \" " + strings.Join(lieFor, " ") + " \" in *\" $2 \"*) exit 0;; esac\n" +
+		"grep -vx \"$2\" " + heldFile + " > " + heldFile + ".new; mv " + heldFile + ".new " + heldFile + "\n" +
+		"if [ \"$1\" = hold ]; then echo \"$2\" >> " + heldFile + "; fi\n" +
 		"exit 0\n"
 	for name, body := range map[string]string{"dpkg-query": dpkg, "apt-mark": aptMark} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return dir + ":" + os.Getenv("PATH"), logFile
+	return dir + ":" + os.Getenv("PATH"), logFile, heldFile
 }
 
 func runFakeShell(t *testing.T, path, command string) error {
@@ -49,9 +75,9 @@ func readLog(t *testing.T, logFile string) string {
 	return string(b)
 }
 
-func TestAptMarkInstalledCommandMarksOnlyInstalledPackages(t *testing.T) {
+func TestAptMarkPresentCommandMarksOnlyInstalledPackages(t *testing.T) {
 	path, logFile := fakeAptTools(t, []string{"containerd", "kubernetes-cni"}, nil)
-	if err := runFakeShell(t, path, AptMarkInstalledCommand("hold", UpgradeMovedPackages)); err != nil {
+	if err := runFakeShell(t, path, AptMarkPresentCommand("hold", UpgradeMovedPackages)); err != nil {
 		t.Fatalf("unexpected error %v", err)
 	}
 	got := readLog(t, logFile)
@@ -60,9 +86,9 @@ func TestAptMarkInstalledCommandMarksOnlyInstalledPackages(t *testing.T) {
 	}
 }
 
-func TestAptMarkInstalledCommandUnhold(t *testing.T) {
+func TestAptMarkPresentCommandUnhold(t *testing.T) {
 	path, logFile := fakeAptTools(t, UpgradeMovedPackages, nil)
-	if err := runFakeShell(t, path, AptMarkInstalledCommand("unhold", UpgradeMovedPackages)); err != nil {
+	if err := runFakeShell(t, path, AptMarkPresentCommand("unhold", UpgradeMovedPackages)); err != nil {
 		t.Fatalf("unexpected error %v", err)
 	}
 	if got := readLog(t, logFile); got != "unhold containerd\nunhold cri-tools\nunhold kubernetes-cni\n" {
@@ -70,9 +96,9 @@ func TestAptMarkInstalledCommandUnhold(t *testing.T) {
 	}
 }
 
-func TestAptMarkInstalledCommandFailsWhenAptMarkFails(t *testing.T) {
+func TestAptMarkPresentCommandFailsWhenAptMarkFails(t *testing.T) {
 	path, _ := fakeAptTools(t, UpgradeMovedPackages, []string{"cri-tools"})
-	if err := runFakeShell(t, path, AptMarkInstalledCommand("hold", UpgradeMovedPackages)); err == nil {
+	if err := runFakeShell(t, path, AptMarkPresentCommand("hold", UpgradeMovedPackages)); err == nil {
 		t.Fatal("expected a non-zero exit when apt-mark fails for an installed package")
 	}
 }
@@ -80,18 +106,18 @@ func TestAptMarkInstalledCommandFailsWhenAptMarkFails(t *testing.T) {
 // The loop exits with apt-mark's own code. apt exits 100 on a lock refusal,
 // and the package lock wait reads exit 100 with a held lock as a lock wait, so
 // a translated refusal text is still recognised.
-func TestAptMarkInstalledCommandKeepsAptMarksExitCode(t *testing.T) {
+func TestAptMarkPresentCommandKeepsAptMarksExitCode(t *testing.T) {
 	path, _ := fakeAptTools(t, UpgradeMovedPackages, []string{"cri-tools"})
-	err := runFakeShell(t, path, AptMarkInstalledCommand("hold", UpgradeMovedPackages))
+	err := runFakeShell(t, path, AptMarkPresentCommand("hold", UpgradeMovedPackages))
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 100 {
 		t.Fatalf("err = %v, want exit status 100 from apt-mark", err)
 	}
 }
 
-func TestAptMarkInstalledCommandWithNothingInstalledSucceeds(t *testing.T) {
+func TestAptMarkPresentCommandWithNothingInstalledSucceeds(t *testing.T) {
 	path, logFile := fakeAptTools(t, nil, nil)
-	if err := runFakeShell(t, path, AptMarkInstalledCommand("hold", UpgradeMovedPackages)); err != nil {
+	if err := runFakeShell(t, path, AptMarkPresentCommand("hold", UpgradeMovedPackages)); err != nil {
 		t.Fatalf("unexpected error %v", err)
 	}
 	if got := readLog(t, logFile); got != "" {
@@ -270,4 +296,80 @@ func hasWord(command, word string) bool {
 		}
 	}
 	return false
+}
+
+// Finding 2128: a failed install leaves a package half-installed, unpacked or
+// half-configured, and the package can still be on hold or released. The hold
+// command must hold every package that dpkg knows in a state other than
+// not-installed and config-files, and skip only the ones dpkg does not have.
+func TestAptMarkPresentCommandHoldsPartlyInstalledPackages(t *testing.T) {
+	for _, state := range []string{"half-installed", "unpacked", "half-configured", "triggers-awaited", "triggers-pending", "installed"} {
+		t.Run(state, func(t *testing.T) {
+			path, logFile, heldFile := fakeDpkgStates(t, map[string]string{"kubeadm": state}, nil, nil)
+			if err := runFakeShell(t, path, AptMarkPresentCommand("hold", []string{"kubeadm"})); err != nil {
+				t.Fatalf("hold of a %s package failed: %v", state, err)
+			}
+			if got := readLog(t, logFile); got != "hold kubeadm\n" {
+				t.Errorf("apt-mark calls = %q, want one hold", got)
+			}
+			if got := readLog(t, heldFile); got != "kubeadm\n" {
+				t.Errorf("selections after the hold = %q, want kubeadm held", got)
+			}
+		})
+	}
+}
+
+// The command skips a name that dpkg does not have, or has only as left-over
+// configuration: apt-mark hold on such a name would leave a stale selection.
+func TestAptMarkPresentCommandSkipsAbsentPackages(t *testing.T) {
+	states := map[string]string{"kubeadm": "not-installed", "kubelet": "config-files"}
+	path, logFile, _ := fakeDpkgStates(t, states, nil, nil)
+	for _, action := range []string{"hold", "unhold"} {
+		if err := runFakeShell(t, path, AptMarkPresentCommand(action, KubernetesHeldPackages)); err != nil {
+			t.Fatalf("%s with nothing present failed: %v", action, err)
+		}
+	}
+	if got := readLog(t, logFile); got != "" {
+		t.Errorf("apt-mark ran for absent packages: %q", got)
+	}
+}
+
+// The unhold releases a partly installed package too, so the install that
+// follows is not refused for a hold the loop skipped.
+func TestAptMarkPresentCommandUnholdsPartlyInstalledPackages(t *testing.T) {
+	path, logFile, _ := fakeDpkgStates(t, map[string]string{"containerd": "half-configured", "cri-tools": "installed"}, nil, nil)
+	if err := runFakeShell(t, path, AptMarkPresentCommand("unhold", UpgradeMovedPackages)); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLog(t, logFile); got != "unhold containerd\nunhold cri-tools\n" {
+		t.Errorf("apt-mark calls = %q", got)
+	}
+}
+
+// The hold reads the selections back. An apt-mark that reports success and
+// leaves the package unheld makes the command fail and name the package.
+func TestAptMarkPresentCommandFailsWhenTheHoldDoesNotReadBack(t *testing.T) {
+	states := map[string]string{"kubelet": "installed", "kubeadm": "half-configured", "kubectl": "unpacked"}
+	path, _, _ := fakeDpkgStates(t, states, nil, []string{"kubeadm"})
+	cmd := exec.Command("/bin/sh", "-c", AptMarkPresentCommand("hold", KubernetesHeldPackages))
+	cmd.Env = append(os.Environ(), "PATH="+path)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("the hold succeeded although kubeadm is not held: %s", out)
+	}
+	if !strings.Contains(string(out), "kubeadm") || !strings.Contains(string(out), "not held") {
+		t.Errorf("output = %q, want the package that is not held", out)
+	}
+}
+
+// A legitimate hold of every present package still succeeds with the read-back.
+func TestAptMarkPresentCommandHoldSucceedsWithReadBack(t *testing.T) {
+	states := map[string]string{"kubelet": "installed", "kubeadm": "half-configured", "kubectl": "unpacked"}
+	path, _, heldFile := fakeDpkgStates(t, states, nil, nil)
+	if err := runFakeShell(t, path, AptMarkPresentCommand("hold", KubernetesHeldPackages)); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLog(t, heldFile); got != "kubelet\nkubeadm\nkubectl\n" {
+		t.Errorf("selections = %q, want all three held", got)
+	}
 }

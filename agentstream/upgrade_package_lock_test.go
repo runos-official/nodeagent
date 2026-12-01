@@ -3,6 +3,10 @@ package agentstream
 import (
 	"encoding/base64"
 	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -152,7 +156,7 @@ func TestUpgradeNodeK8sFailsWithTheLockTimeoutReasonPastTheCeiling(t *testing.T)
 func TestUpgradeNodeK8sWaitsOnEveryLockingPackageCommand(t *testing.T) {
 	for _, command := range []string{
 		commons.AptGetShell("update"),
-		commons.AptMarkInstalledCommand("unhold", commons.UpgradeMovedPackages),
+		commons.AptMarkPresentCommand("unhold", commons.UpgradeMovedPackages),
 		"apt-mark unhold kubeadm",
 		commons.AptGetShell("install -y 'kubeadm=1.35.9-*'"),
 		"apt-mark hold kubeadm",
@@ -160,7 +164,7 @@ func TestUpgradeNodeK8sWaitsOnEveryLockingPackageCommand(t *testing.T) {
 		commons.AptGetShell("install -y 'kubelet=1.35.9-*' 'kubectl=1.35.9-*'"),
 		"apt-mark hold kubelet kubectl",
 		commons.AptGetShell("install -y 'containerd=2.2.2-*'"),
-		commons.AptMarkInstalledCommand("hold", commons.UpgradeMovedPackages),
+		commons.AptMarkPresentCommand("hold", commons.UpgradeMovedPackages),
 	} {
 		t.Run(command, func(t *testing.T) {
 			rec := &upgradeRecorder{target: "1.35.9"}
@@ -230,7 +234,7 @@ func heldState(commands []string) map[string]bool {
 		c = strings.TrimPrefix(c, "sh: ")
 		for _, list := range [][]string{commons.KubernetesHeldPackages, commons.UpgradeMovedPackages} {
 			for action, held := range map[string]bool{"hold": true, "unhold": false} {
-				if c == commons.AptMarkInstalledCommand(action, list) {
+				if c == commons.AptMarkPresentCommand(action, list) {
 					for _, p := range list {
 						state[p] = held
 					}
@@ -316,7 +320,7 @@ func TestUpgradeNodeK8sDeferredTrioHoldUsesThePackageTable(t *testing.T) {
 	if upgradeResult(t, resp).Success {
 		t.Fatal("expected the upgrade to fail")
 	}
-	trioHold := "sh: " + commons.AptMarkInstalledCommand("hold", commons.KubernetesHeldPackages)
+	trioHold := "sh: " + commons.AptMarkPresentCommand("hold", commons.KubernetesHeldPackages)
 	if countCommands(rec.commands, trioHold) != 1 {
 		t.Fatalf("want one deferred trio hold, commands:\n%s", strings.Join(rec.commands, "\n"))
 	}
@@ -327,7 +331,7 @@ func TestUpgradeNodeK8sSaysWhenTheTrioMayBeUnheld(t *testing.T) {
 	rec := &upgradeRecorder{target: "1.35.9"}
 	rec.install(t)
 	failShell(rec, commons.AptGetShell("install -y 'kubelet=1.35.9-*' 'kubectl=1.35.9-*'"))
-	failShell(rec, commons.AptMarkInstalledCommand("hold", commons.KubernetesHeldPackages))
+	failShell(rec, commons.AptMarkPresentCommand("hold", commons.KubernetesHeldPackages))
 	progress, logs := upgradeLogCapture()
 	resp, _ := handleUpgradeNodeK8s(upgradeInstruction(t, validUpgradeRequest()), progress)
 	got := upgradeResult(t, resp)
@@ -356,5 +360,133 @@ func TestUpgradeNodeK8sSuccessHasNoReasonField(t *testing.T) {
 	data, _ := base64.StdEncoding.DecodeString(resp.JsonB64)
 	if strings.Contains(string(data), `"reason"`) {
 		t.Errorf("success reply carries a reason: %s", data)
+	}
+}
+
+// fakeDpkgShell runs apt-mark commands in a real /bin/sh with a fake dpkg-query
+// that prints the status in states, and a fake apt-mark that keeps the hold
+// selections in a file. The node starts with every RunOS package held. apt-mark
+// hold reports success without holding a name in lieFor. It
+// returns the runner and the selections file.
+func fakeDpkgShell(t *testing.T, states map[string]string, lieFor ...string) (func(string) (string, error), string) {
+	t.Helper()
+	dir := t.TempDir()
+	heldFile := filepath.Join(dir, "held")
+	held := append(append([]string{}, commons.UpgradeMovedPackages...), commons.KubernetesHeldPackages...)
+	if err := os.WriteFile(heldFile, []byte(strings.Join(held, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dpkg := "#!/bin/sh\nfor a in \"$@\"; do last=$a; done\ncase \"$last\" in\n"
+	for name, state := range states {
+		dpkg += "  " + name + ") printf '%s' " + state + "; exit 0;;\n"
+	}
+	dpkg += "esac\nexit 1\n"
+	aptMark := "#!/bin/sh\n" +
+		"if [ \"$1\" = showhold ]; then cat " + heldFile + "; exit 0; fi\n" +
+		"for p in \"$@\"; do [ \"$p\" = \"$1\" ] && continue\n" +
+		"  if [ \"$1\" = hold ]; then case \" " + strings.Join(lieFor, " ") + " \" in *\" $p \"*) continue;; esac; fi\n" +
+		"  grep -vx \"$p\" " + heldFile + " > " + heldFile + ".new; mv " + heldFile + ".new " + heldFile + "\n" +
+		"  if [ \"$1\" = hold ]; then echo \"$p\" >> " + heldFile + "; fi\n" +
+		"done\nexit 0\n"
+	for name, body := range map[string]string{"dpkg-query": dpkg, "apt-mark": aptMark} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return func(command string) (string, error) {
+		cmd := exec.Command("/bin/sh", "-c", command)
+		cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}, heldFile
+}
+
+// routeAptMarkToShell sends every apt-mark command of the upgrade to shell and
+// makes the commands that equal failCommand fail. Everything else goes to the
+// recorder.
+func routeAptMarkToShell(rec *upgradeRecorder, shell func(string) (string, error), failCommand string) {
+	record := upgradeRunShell
+	upgradeRunShell = func(c string) (string, error) {
+		switch {
+		case c == failCommand:
+			rec.commands = append(rec.commands, "sh: "+c)
+			return "dpkg: error processing package kubeadm (--configure)", errFakeApt
+		case strings.Contains(c, "apt-mark"):
+			rec.commands = append(rec.commands, "sh: "+c)
+			return shell(c)
+		}
+		return record(c)
+	}
+}
+
+func heldSelections(t *testing.T, heldFile string) []string {
+	t.Helper()
+	b, err := os.ReadFile(heldFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Fields(string(b))
+}
+
+// Finding 2128: a failed install leaves the package partly installed. The
+// deferred hold must still hold kubeadm, kubelet and kubectl; the final
+// selections are read, not the recorded commands.
+func TestUpgradeNodeK8sHoldsAPartlyInstalledTrioAfterAFailedInstall(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		states map[string]string
+		fail   string
+	}{
+		{"kubeadm half-configured after its install fails",
+			map[string]string{"kubeadm": "half-configured", "kubelet": "installed", "kubectl": "installed"},
+			commons.AptGetShell("install -y 'kubeadm=1.35.9-*'")},
+		{"kubelet unpacked and kubectl half-installed after their install fails",
+			map[string]string{"kubeadm": "installed", "kubelet": "unpacked", "kubectl": "half-installed"},
+			commons.AptGetShell("install -y 'kubelet=1.35.9-*' 'kubectl=1.35.9-*'")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &upgradeRecorder{target: "1.35.9"}
+			rec.install(t)
+			states := map[string]string{"containerd": "installed", "cri-tools": "installed", "kubernetes-cni": "installed"}
+			for k, v := range tc.states {
+				states[k] = v
+			}
+			shell, heldFile := fakeDpkgShell(t, states)
+			routeAptMarkToShell(rec, shell, tc.fail)
+			resp, _ := handleUpgradeNodeK8s(upgradeInstruction(t, validUpgradeRequest()), &ProgressTagger{})
+			got := upgradeResult(t, resp)
+			if got.Success {
+				t.Fatal("expected the upgrade to fail")
+			}
+			held := heldSelections(t, heldFile)
+			for _, p := range append(append([]string{}, commons.KubernetesHeldPackages...), commons.UpgradeMovedPackages...) {
+				if !slices.Contains(held, p) {
+					t.Errorf("%s (%s) is not held after the failed upgrade; held = %q", p, states[p], held)
+				}
+			}
+			if strings.Contains(got.Message, "may be unheld") {
+				t.Errorf("message = %q, want no unheld warning when the holds came back", got.Message)
+			}
+		})
+	}
+}
+
+// When apt-mark reports success but the hold does not read back, the reply
+// says the trio may be unheld.
+func TestUpgradeNodeK8sSaysMayBeUnheldWhenTheHoldDoesNotReadBack(t *testing.T) {
+	rec := &upgradeRecorder{target: "1.35.9"}
+	rec.install(t)
+	states := map[string]string{"kubeadm": "half-configured", "kubelet": "installed", "kubectl": "installed",
+		"containerd": "installed", "cri-tools": "installed", "kubernetes-cni": "installed"}
+	shell, _ := fakeDpkgShell(t, states, "kubeadm")
+	routeAptMarkToShell(rec, shell, commons.AptGetShell("install -y 'kubeadm=1.35.9-*'"))
+	resp, _ := handleUpgradeNodeK8s(upgradeInstruction(t, validUpgradeRequest()), &ProgressTagger{})
+	got := upgradeResult(t, resp)
+	if got.Success {
+		t.Fatal("expected the upgrade to fail")
+	}
+	if !strings.Contains(got.Message, "kubeadm, kubelet and kubectl may be unheld") ||
+		!strings.Contains(got.Message, "kubeadm is not held after apt-mark hold") {
+		t.Errorf("message = %q, want the unheld warning that names kubeadm", got.Message)
 	}
 }

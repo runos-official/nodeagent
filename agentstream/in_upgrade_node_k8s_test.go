@@ -211,7 +211,7 @@ func TestUpgradeNodeK8sRunsTheExpectedCommandsForAValidRequest(t *testing.T) {
 		"argv: gpg [--batch] [--yes] [--dearmor] [-o] [/etc/apt/keyrings/kubernetes-apt-keyring.gpg] [/tmp/kubernetes-release.key]",
 		"write: /etc/apt/sources.list.d/kubernetes.list",
 		"sh: " + commons.AptGetShell("update"),
-		"sh: " + commons.AptMarkInstalledCommand("unhold", commons.UpgradeMovedPackages),
+		"sh: " + commons.AptMarkPresentCommand("unhold", commons.UpgradeMovedPackages),
 		"sh: apt-mark unhold kubeadm",
 		"sh: " + commons.AptGetShell("install -y 'kubeadm=1.35.9-*'"),
 		"sh: apt-mark hold kubeadm",
@@ -221,7 +221,7 @@ func TestUpgradeNodeK8sRunsTheExpectedCommandsForAValidRequest(t *testing.T) {
 		"sh: apt-mark hold kubelet kubectl",
 		"sh: dpkg-query -W -f='${Version}' containerd",
 		"sh: " + commons.AptGetShell("install -y 'containerd=2.2.2-*'"),
-		"sh: " + commons.AptMarkInstalledCommand("hold", commons.UpgradeMovedPackages),
+		"sh: " + commons.AptMarkPresentCommand("hold", commons.UpgradeMovedPackages),
 		"sh: helm version --short --client",
 		"sh: curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | DESIRED_VERSION='v3.22.1' bash",
 		"sh: systemctl daemon-reload && systemctl restart kubelet",
@@ -306,8 +306,8 @@ func TestUpgradeNodeK8sReleasesAndRestoresTheRuntimeHolds(t *testing.T) {
 	if !upgradeResult(t, resp).Success {
 		t.Fatalf("upgrade failed: %+v", upgradeResult(t, resp))
 	}
-	unhold := "sh: " + commons.AptMarkInstalledCommand("unhold", commons.UpgradeMovedPackages)
-	hold := "sh: " + commons.AptMarkInstalledCommand("hold", commons.UpgradeMovedPackages)
+	unhold := "sh: " + commons.AptMarkPresentCommand("unhold", commons.UpgradeMovedPackages)
+	hold := "sh: " + commons.AptMarkPresentCommand("hold", commons.UpgradeMovedPackages)
 	idx := func(want string) []int {
 		var at []int
 		for i, c := range rec.commands {
@@ -348,7 +348,7 @@ func TestUpgradeNodeK8sHoldsAgainWhenContainerdIsAlreadyAtTarget(t *testing.T) {
 	if !upgradeResult(t, resp).Success {
 		t.Fatalf("upgrade failed: %+v", upgradeResult(t, resp))
 	}
-	hold := "sh: " + commons.AptMarkInstalledCommand("hold", commons.UpgradeMovedPackages)
+	hold := "sh: " + commons.AptMarkPresentCommand("hold", commons.UpgradeMovedPackages)
 	for _, c := range rec.commands {
 		if strings.HasPrefix(c, "sh: "+commons.AptGetShell("install -y 'containerd=")) {
 			t.Fatalf("containerd must not be installed when already at target: %q", rec.commands)
@@ -381,7 +381,7 @@ func TestUpgradeNodeK8sRestoresTheHoldWhenTheUpgradeFails(t *testing.T) {
 	if upgradeResult(t, resp).Success {
 		t.Fatal("expected the upgrade to fail")
 	}
-	hold := "sh: " + commons.AptMarkInstalledCommand("hold", commons.UpgradeMovedPackages)
+	hold := "sh: " + commons.AptMarkPresentCommand("hold", commons.UpgradeMovedPackages)
 	if last := rec.commands[len(rec.commands)-1]; last != hold {
 		t.Fatalf("the last command must put the hold back, got %q", last)
 	}
@@ -425,10 +425,21 @@ func fakeAptMarkShell(t *testing.T, failFor ...string) (func(string) (string, er
 	t.Helper()
 	dir := t.TempDir()
 	logFile := filepath.Join(dir, "apt-mark.log")
+	// The node starts with every RunOS package held. showhold prints the
+	// selections and is not logged.
+	heldFile := filepath.Join(dir, "held")
+	held := append(append([]string{}, commons.UpgradeMovedPackages...), commons.KubernetesHeldPackages...)
+	if err := os.WriteFile(heldFile, []byte(strings.Join(held, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	scripts := map[string]string{
 		"dpkg-query": "#!/bin/sh\nprintf installed\n",
-		"apt-mark": "#!/bin/sh\necho \"$@\" >> " + logFile + "\n" +
-			"case \" " + strings.Join(failFor, " ") + " \" in *\" $2 \"*) exit 100;; esac\nexit 0\n",
+		"apt-mark": "#!/bin/sh\n" +
+			"if [ \"$1\" = showhold ]; then cat " + heldFile + "; exit 0; fi\n" +
+			"echo \"$@\" >> " + logFile + "\n" +
+			"case \" " + strings.Join(failFor, " ") + " \" in *\" $2 \"*) exit 100;; esac\n" +
+			"grep -vx \"$2\" " + heldFile + " > " + heldFile + ".new; mv " + heldFile + ".new " + heldFile + "\n" +
+			"if [ \"$1\" = hold ]; then echo \"$2\" >> " + heldFile + "; fi\nexit 0\n",
 	}
 	for name, body := range scripts {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {

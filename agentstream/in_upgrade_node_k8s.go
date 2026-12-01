@@ -161,7 +161,7 @@ func handleUpgradeNodeK8s(instruction *pb.ToNodeAgent, progress *ProgressTagger)
 		if runtimeHeld {
 			return nil
 		}
-		out, err := upgradePackageShell(progress, commons.AptMarkInstalledCommand("hold", commons.UpgradeMovedPackages))
+		out, err := upgradePackageShell(progress, commons.AptMarkPresentCommand("hold", commons.UpgradeMovedPackages))
 		if err != nil {
 			return &upgradePackageStepError{step: "apt-mark hold runtime packages", err: err, out: out}
 		}
@@ -180,7 +180,7 @@ func handleUpgradeNodeK8s(instruction *pb.ToNodeAgent, progress *ProgressTagger)
 	}()
 
 	sendUpgradeLog(progress, "Releasing the apt hold on containerd, cri-tools and kubernetes-cni for the upgrade", 1)
-	if out, err := upgradePackageShell(progress, commons.AptMarkInstalledCommand("unhold", commons.UpgradeMovedPackages)); err != nil {
+	if out, err := upgradePackageShell(progress, commons.AptMarkPresentCommand("unhold", commons.UpgradeMovedPackages)); err != nil {
 		return failUpgradePackageStep(progress, previous, tag, "apt-mark unhold runtime packages", err, out), nil
 	}
 
@@ -196,7 +196,7 @@ func handleUpgradeNodeK8s(instruction *pb.ToNodeAgent, progress *ProgressTagger)
 		if trioHeld {
 			return
 		}
-		out, err := upgradePackageShell(progress, commons.AptMarkInstalledCommand("hold", commons.KubernetesHeldPackages))
+		out, err := upgradePackageShell(progress, commons.AptMarkPresentCommand("hold", commons.KubernetesHeldPackages))
 		if err == nil {
 			return
 		}

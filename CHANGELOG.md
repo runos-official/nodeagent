@@ -17,6 +17,7 @@ as the GitHub release notes, so every released version needs a section here.
 ### Fixed
 
 - A Kubernetes node upgrade that fails after it released the hold on kubeadm, kubelet or kubectl now holds all three again. Before, a failed kubeadm install, or a failed kubelet and kubectl install, returned before the hold, and left the package open to a plain `apt-get upgrade`. A hold that fails on the way out adds `kubeadm, kubelet and kubectl may be unheld` to the failure message.
+- The hold and unhold loops of the Kubernetes node upgrade now act on every package that dpkg has, also in a partial state (half-installed, unpacked, half-configured, triggers-awaited, triggers-pending), and skip only a package that is not installed or has only left-over configuration. Before, they acted only on a package in the state `installed`, so a package that a failed install left half-configured or unpacked stayed unheld, and the loop still reported success. A hold now reads the selections back with `apt-mark showhold` and fails, naming the package, when a package that dpkg has is not held. The loops exit with apt-mark's own exit code. `commons.AptMarkInstalledCommand` is renamed `commons.AptMarkPresentCommand`.
 
 ## v1.9.1
 
