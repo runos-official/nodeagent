@@ -237,16 +237,16 @@ func TestExecuteCommandWithActivityTimeoutInstall_RetriesOnHang(t *testing.T) {
 }
 
 // The bounded runner kills a command that passes its bound and names the bound.
-func TestExecuteArgvGetResponseTimeoutKillsALongCommand(t *testing.T) {
+func TestExecuteArgvTimeoutKillsALongCommand(t *testing.T) {
 	began := time.Now()
-	_, err := ExecuteArgvGetResponseTimeout(200*time.Millisecond, "sleep", "30")
+	_, err := executeArgvTimeout(200*time.Millisecond, nil, "sleep", "30")
 	if err == nil || !strings.Contains(err.Error(), "did not finish within 200ms") {
 		t.Fatalf("err = %v, want the bound in the error", err)
 	}
 	if time.Since(began) > 10*time.Second {
 		t.Errorf("the bound did not stop the command: %s", time.Since(began))
 	}
-	out, err := ExecuteArgvGetResponseTimeout(5*time.Second, "echo", "ok")
+	out, err := executeArgvTimeout(5*time.Second, nil, "echo", "ok")
 	if err != nil || strings.TrimSpace(out) != "ok" {
 		t.Errorf("out = %q, err = %v", out, err)
 	}
