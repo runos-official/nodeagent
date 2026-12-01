@@ -1,0 +1,7 @@
+{
+  "success": true,
+  "message": "Upgrade completed successfully",
+  "previousVersion": "1.35.4",
+  "newVersion": "1.35.9",
+  "changesMade": true
+}
