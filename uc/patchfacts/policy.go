@@ -16,9 +16,9 @@ import (
 // in every record (contract K1, header H4). Conductor sends the automatic
 // security update instruction only to a node that reports 1 or higher.
 //
-// It is 0 because this agent cannot write a RunOS policy file yet. The story
-// that adds the apply code raises it to 1.
-const AutoUpdateCapability = 0
+// It is 1 because this agent applies and removes the RunOS policy of contract
+// K2 (uc/autosecurity, instruction SET_AUTOMATIC_SECURITY_UPDATES).
+const AutoUpdateCapability = 1
 
 // PolicyFormat is the ownership line format this agent reads and writes. A
 // file that carries another format reads as unsupported.

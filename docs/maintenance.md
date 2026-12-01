@@ -244,6 +244,80 @@ install writes the file, and later installs leave it as it is. `runos
 uninstall` keeps the file. Do not edit or delete it: the patch facts report
 reads it.
 
+### Automatic Security Updates
+
+RunOS masks the five automatic package units at node install:
+`apt-daily.timer`, `apt-daily.service`, `apt-daily-upgrade.timer`,
+`apt-daily-upgrade.service` and `unattended-upgrades.service`. When RunOS turns
+automatic security updates on for a node, the agent writes three files. RunOS
+owns these files, and only the agent writes them:
+
+| File | What it does |
+|---|---|
+| `/etc/apt/apt.conf.d/52runos-unattended-upgrades` | Clears the stock origin lists, then allows the Ubuntu security origin and the two Ubuntu Pro (ESM) security origins only. Sets no automatic reboot and no mail. Excludes every package that RunOS pins: the held packages of the agent, plus kubelet, kubeadm, kubectl, runc and etcd-client. On a node with a GPU, or where the GPU probe cannot decide, it also excludes the kernel and GPU driver packages. |
+| `/etc/apt/apt.conf.d/21runos-auto-upgrades` | Sets `APT::Periodic::Update-Package-Lists` and `APT::Periodic::Unattended-Upgrade` to `1`. |
+| `/etc/needrestart/conf.d/50-runos.conf` | Stops needrestart from restarting kubelet, containerd, haproxy, dnsmasq, the WireGuard unit and the agent after a library update. Every other service keeps the stock needrestart behaviour. The restart policy and its measurement are in [measurements/needrestart-unattended-upgrades.md](measurements/needrestart-unattended-upgrades.md). |
+
+Each file starts with an ownership line,
+`<comment> runos-managed automatic-security-updates format=1 sha256=<digest>`.
+The apt policy file also keeps two declaration lines:
+`// runos-policy kernel-packages-excluded=<true|false>` and
+`// runos-policy kernel-exclusion-forced=<true|false>`. Do not edit the files:
+the patch facts report reads an edited file as `unknown`, and the next "on"
+replaces it.
+
+**On.** The agent stops the two timers and masks the five units. It writes the
+three files, each through a temporary file and a rename. It reads the merged
+apt configuration with `apt-config dump` and checks every setting above. It
+reads each list the way unattended-upgrade reads it: every child of
+`Allowed-Origins`, `Origins-Pattern` and `Package-Blacklist`, also a named
+child such as `Unattended-Upgrade::Allowed-Origins::extra "..."`, is an
+entry. A value on an origin key itself also fails the check. A
+later apt file of the node owner can override a RunOS setting; the agent then
+refuses with `effective_config_mismatch` and names the setting. Only then does
+the agent unmask the five units and enable the two timers. It reads the node
+back and expects the state `runos_managed`.
+
+**Off.** The agent stops the two timers and masks the five units first. It
+removes the RunOS files only after it has read back that all five units are
+masked.
+
+**Neither direction** changes a file that Ubuntu owns. **Neither direction
+changes anything while an automatic install runs** in
+`apt-daily-upgrade.service`; the agent answers `install_running`, and RunOS
+sends its value again later. A stop would interrupt dpkg. A mask would too:
+a masked unit loads as `/dev/null`, so systemd gives the running install the
+default start timeout of 90 seconds and then stops it. Removing the needrestart
+drop-in during a run would let the rest of the run restart the RunOS services.
+When an install starts while the agent masks the units, the agent puts every
+unit back as it found it, changes no file and answers `install_running`. When
+the agent cannot read whether an install runs, it changes no file and
+answers `state_unreadable`. A failure part way leaves the five units masked,
+except `apt-daily-upgrade.service` when it runs an install or when the agent
+cannot tell. `runos uninstall` runs "off" before it removes the node.
+
+**Refusals and failures.** A node whose units somebody enabled outside RunOS
+is refused (`refused_set_outside_runos`) and nothing on it changes. A failure
+carries one of these reason codes: `invalid_payload`, `busy` (another change
+held the lock for more than 30 seconds), `unattended_upgrades_not_installed`,
+`unmarked_file_at_runos_path` (a file at a RunOS path has no ownership line;
+RunOS never replaces it), `state_unknown`, `state_unreadable`, `write_failed`,
+`effective_config_mismatch`, `unit_change_failed`, `mask_failed`,
+`readback_mismatch` and `install_running` (an automatic install runs; nothing
+changed).
+
+**GPU status.** At each start, on a node with the policy on, the agent probes
+the PCI devices again. When the kernel exclusion that follows from the probe
+and the stored forced value differs from the file, the agent writes the policy
+again. When an install runs at that moment, the agent tries again each minute,
+for at most six hours.
+
+**Restarted services.** needrestart still restarts other services after a
+library update, for example systemd-resolved and systemd-networkd. A patched
+library reaches kubelet, containerd, haproxy and dnsmasq at the next node
+reboot or RunOS restart. The node shows a pending reboot after a libc6 or
+kernel update; the agent never reboots the node.
+
 ### The Pre-upgrade etcd Snapshot
 
 On a control plane, the Kubernetes upgrade (`UPGRADE_NODE_K8S`) saves an etcd

@@ -393,6 +393,7 @@ func newRootCmd(runner packageRunner) *cobra.Command {
 	packagesCmd.Flags().BoolVar(&dryRun, "dry-run", false, "Report decisions without changing packages")
 	packagesCmd.Flags().BoolVar(&jsonOutput, "json", false, "Emit one JSON result object")
 	root.AddCommand(packagesCmd)
+	root.AddCommand(newAutoSecurityCmd(defaultAutoSecurityDeps))
 	return root
 }
 

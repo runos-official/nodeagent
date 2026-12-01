@@ -659,11 +659,12 @@ func TestUnitStateEnumHasFourMembers(t *testing.T) {
 	}
 }
 
-// T10. The capability is 0 until the apply story ships, and every record
-// carries it, also on a node where every read fails.
-func TestCapabilityIsZeroAndAlwaysSent(t *testing.T) {
-	if AutoUpdateCapability != 0 {
-		t.Errorf("AutoUpdateCapability = %d, want 0: this agent cannot apply a policy yet", AutoUpdateCapability)
+// T10. The capability is 1, because this agent applies the policy of
+// contract K2 (uc/autosecurity), and every record carries it, also on a node
+// where every read fails.
+func TestCapabilityIsOneAndAlwaysSent(t *testing.T) {
+	if AutoUpdateCapability != 1 {
+		t.Errorf("AutoUpdateCapability = %d, want 1: this agent applies the K2 policy", AutoUpdateCapability)
 	}
 	failing := &fakeNode{
 		unameErr:       errors.New("no uname"),
@@ -682,8 +683,8 @@ func TestCapabilityIsZeroAndAlwaysSent(t *testing.T) {
 		if err := json.Unmarshal(raw, &fields); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
-		if string(fields["autoUpdateCapability"]) != "0" {
-			t.Errorf("%s: autoUpdateCapability = %s, want 0", name, fields["autoUpdateCapability"])
+		if string(fields["autoUpdateCapability"]) != "1" {
+			t.Errorf("%s: autoUpdateCapability = %s, want 1", name, fields["autoUpdateCapability"])
 		}
 		if string(fields["autoUpdatePolicyPresent"]) != "false" {
 			t.Errorf("%s: autoUpdatePolicyPresent = %s, want false", name, fields["autoUpdatePolicyPresent"])

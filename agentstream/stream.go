@@ -314,6 +314,9 @@ func handleInstructionWithSend(instruction *l2sec.ToNodeAgent, send func(*l2sec.
 	case RestartServiceRequestType:
 		response, err = HandleRestartService(instruction)
 
+	case SetAutomaticSecurityUpdatesRequestType:
+		response, err = HandleSetAutomaticSecurityUpdates(instruction)
+
 	default:
 		err = fmt.Errorf("unknown instruction type: %s", instruction.Type)
 	}

@@ -42,7 +42,7 @@
   "lastPackageRunAt": "2026-11-02T21:50:16Z",
   "bootTime": "2026-11-03T10:15:29Z",
   "automaticUpdateUnitState": "masked",
-  "autoUpdateCapability": 0,
+  "autoUpdateCapability": 1,
   "autoUpdatePolicyPresent": false,
   "autoUpdatePolicyVersion": null,
   "kernelPackagesExcluded": null,
