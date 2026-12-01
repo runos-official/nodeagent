@@ -47,6 +47,12 @@ meta package is `linux-image-virtual` rather than `linux-image-generic`.
 
 Nothing else was edited.
 
+## Measured in a Debian 12 container, apt 2.6.2, on 2026-12-01
+
+| File | What it is |
+| --- | --- |
+| `apt_periodic_cases.txt` | 34 cases. Each case gives the apt drop-ins, the real `apt-config dump APT::Periodic` output for them, and the decision of apt's own periodic script in dash. The decision comes from the script's own lines: the `APT::Periodic::Enable` check and the `check_stamp` function, cut from `/usr/lib/apt/apt.systemd.daily` with no edit, and run with no upgrade stamp file. The 2.7.14 script of Ubuntu 24.04 is byte-identical to the 2.6.2 script (compared with diff against the upstream tag). One case holds a tab character in a value on purpose. |
+
 ## Not captured
 
 | File | What it is |

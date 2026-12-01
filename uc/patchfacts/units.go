@@ -2,6 +2,7 @@ package patchfacts
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -76,6 +77,7 @@ const (
 	reasonPolicyUnitsNotEnabled   = "runos_policy_units_not_enabled"
 	reasonPolicyPeriodicOff       = "runos_policy_periodic_off"
 	reasonUnitsInstallNothing     = "units_install_nothing"
+	reasonPeriodicUnrecognized    = "apt_periodic_unrecognized"
 )
 
 // upgradeTimer is the unit that starts the automatic install. A RunOS managed
@@ -111,6 +113,11 @@ const upgradeTimer = "apt-daily-upgrade.timer"
 //  4. No file at any RunOS path, a unit that can run, and periodic settings
 //     that install: enabled_outside_runos.
 //  5. No file at any RunOS path, and rule 4 does not match: unknown.
+//
+// "Periodic settings that install" is what apt's own periodic script decides
+// (decidePeriodic). A setting whose effect that script decides by shell
+// parsing this package does not model reads unknown, apt_periodic_unrecognized,
+// in rules 3 and 4.
 //
 // A file at a RunOS path with no ownership line is unknown and NEVER enabled
 // outside RunOS, because that state locks RunOS out of the node.
@@ -174,41 +181,131 @@ func decideUnitState(states []unitState, periodic map[string]string, files []pol
 		if !timerEnabled {
 			return UnitStateUnknown, reasonPolicyUnitsNotEnabled + ": the RunOS policy files are in place, and the unit " + upgradeTimer + " is not enabled"
 		}
-		if !periodicWouldInstall(periodic) {
-			return UnitStateUnknown, reasonPolicyPeriodicOff + ": the RunOS policy files are in place, and the effective APT::Periodic::Enable or APT::Periodic::Unattended-Upgrade setting installs nothing"
+		switch outcome, why := decidePeriodic(periodic); outcome {
+		case periodicOff:
+			return UnitStateUnknown, reasonPolicyPeriodicOff + ": the RunOS policy files are in place, and " + why
+		case periodicUndecidable:
+			return UnitStateUnknown, reasonPeriodicUnrecognized + ": " + why
 		}
 		return UnitStateRunOSManaged, ""
 	}
 
-	if anyCouldRun && periodicWouldInstall(periodic) {
-		return UnitStateEnabledOutsideRunOS, ""
+	if anyCouldRun {
+		switch outcome, why := decidePeriodic(periodic); outcome {
+		case periodicInstalls:
+			return UnitStateEnabledOutsideRunOS, ""
+		case periodicUndecidable:
+			return UnitStateUnknown, reasonPeriodicUnrecognized + ": " + why
+		}
 	}
 	return UnitStateUnknown, reasonUnitsInstallNothing + ": no RunOS policy file exists, and no automatic package unit both runs and has periodic settings that install"
 }
 
-// periodicWouldInstall reports whether the apt periodic settings would make the
-// automatic units install a package.
+// periodicOutcome is what apt's periodic script does with the settings.
+type periodicOutcome int
+
+const (
+	// periodicInstalls: the script runs unattended-upgrade.
+	periodicInstalls periodicOutcome = iota
+	// periodicOff: the script exits, or skips unattended-upgrade.
+	periodicOff
+	// periodicUndecidable: the outcome depends on shell parsing that this
+	// package does not model. The state is then unknown, never a guess.
+	periodicUndecidable
+)
+
+// decidePeriodic says what apt's periodic script, apt.systemd.daily, does with
+// the settings of `apt-config dump APT::Periodic`. The second result names the
+// setting and its value when the outcome is not periodicInstalls.
 //
-// APT::Periodic::Enable is absent by default and absent means enabled, so only
-// an explicit zero turns the whole mechanism off. APT::Periodic::Unattended-
-// Upgrade is the setting that decides whether anything is installed, and it is
-// zero or absent on a node that only refreshes its package lists.
-func periodicWouldInstall(periodic map[string]string) bool {
-	if v, ok := periodic["APT::Periodic::Enable"]; ok && isZeroSetting(v) {
-		return false
+// The rules copy the script, not the apt documentation, and every rule is a
+// measured case of testdata/apt_periodic_cases.txt. The script reads both values
+// with `apt-config shell`, which finds a key without regard to letter case. It
+// then expands each value UNQUOTED in dash, so the value is split into words:
+//
+//   - Enable: `[ $AutoAptEnable -eq 0 ]` exits the script. One word that is an
+//     integer equal to zero (0, +0, -0, 00) turns it off. No word, or one word
+//     that is not an integer, makes `[` fail, and the script goes on. Two or
+//     more words make `[` parse an expression ("1 -o 0" turns it off), which
+//     this package does not model: undecidable.
+//   - Unattended-Upgrade: absent means the script's default, 0. Otherwise the
+//     first word reaches check_stamp, which skips the install only for the
+//     exact text "0". So "00", "+0", "0d" and an empty value install.
+//
+// A value with a glob character is undecidable, because the shell expands it
+// against the script's working directory.
+func decidePeriodic(periodic map[string]string) (periodicOutcome, string) {
+	if v, ok := lookupAptKey(periodic, aptKeyPeriodicEnable); ok {
+		words := shellWords(v)
+		switch {
+		case hasGlob(v):
+			return periodicUndecidable, fmt.Sprintf("%s is %q, which the shell would expand as a file pattern", aptKeyPeriodicEnable, v)
+		case len(words) > 1:
+			return periodicUndecidable, fmt.Sprintf("%s is %q, and apt's periodic script would read several words as a test expression", aptKeyPeriodicEnable, v)
+		case len(words) == 1 && isShellIntegerZero(words[0]):
+			return periodicOff, fmt.Sprintf("%s is %q, which turns apt's periodic script off", aptKeyPeriodicEnable, v)
+		}
 	}
-	v, ok := periodic["APT::Periodic::Unattended-Upgrade"]
-	return ok && !isZeroSetting(v)
+
+	v, ok := lookupAptKey(periodic, aptKeyPeriodicUnattendedUpgrade)
+	if !ok {
+		return periodicOff, aptKeyPeriodicUnattendedUpgrade + " is not set, so apt's periodic script installs nothing"
+	}
+	if hasGlob(v) {
+		return periodicUndecidable, fmt.Sprintf("%s is %q, which the shell would expand as a file pattern", aptKeyPeriodicUnattendedUpgrade, v)
+	}
+	if words := shellWords(v); len(words) > 0 && words[0] == "0" {
+		return periodicOff, fmt.Sprintf("%s is %q, so apt's periodic script installs nothing", aptKeyPeriodicUnattendedUpgrade, v)
+	}
+	return periodicInstalls, ""
 }
 
-// isZeroSetting reports whether an apt periodic value turns its setting off.
-// apt reads these as integers, where zero and an empty value mean off.
-func isZeroSetting(v string) bool {
-	v = strings.TrimSpace(v)
-	if v == "" {
-		return true
+// The two apt periodic keys that decide whether anything installs.
+const (
+	aptKeyPeriodicEnable            = "APT::Periodic::Enable"
+	aptKeyPeriodicUnattendedUpgrade = "APT::Periodic::Unattended-Upgrade"
+)
+
+// lookupAptKey finds key the way apt does: without regard to letter case. apt
+// merges two spellings of one key into one entry, and `apt-config dump` prints
+// the spelling that came first, so at most one entry matches.
+func lookupAptKey(values map[string]string, key string) (string, bool) {
+	if v, ok := values[key]; ok {
+		return v, true
 	}
-	for _, r := range v {
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if strings.EqualFold(k, key) {
+			return values[k], true
+		}
+	}
+	return "", false
+}
+
+// shellWords splits v the way dash splits an unquoted expansion with the
+// default IFS: on spaces, tabs and newlines.
+func shellWords(v string) []string {
+	return strings.FieldsFunc(v, func(r rune) bool { return r == ' ' || r == '\t' || r == '\n' })
+}
+
+// hasGlob reports whether v holds a character that dash expands as a file
+// pattern in an unquoted expansion.
+func hasGlob(v string) bool {
+	return strings.ContainsAny(v, "*?[")
+}
+
+// isShellIntegerZero reports whether dash's `[ w -eq 0 ]` is true: w is an
+// optional sign and one or more digits, all of them zero.
+func isShellIntegerZero(w string) bool {
+	digits := strings.TrimLeft(w, "+-")
+	if len(w)-len(digits) > 1 || digits == "" {
+		return false
+	}
+	for _, r := range digits {
 		if r != '0' {
 			return false
 		}
