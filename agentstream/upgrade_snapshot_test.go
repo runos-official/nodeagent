@@ -899,3 +899,114 @@ func TestUninstallRemovesTheSnapshotFolder(t *testing.T) {
 		t.Errorf("label = %q", label)
 	}
 }
+
+// Finding 2151: the save bound kills etcdctl, and etcdctl then leaves its
+// staging file <path>.part (etcd clientv3/snapshot/v3_snapshot.go). The free
+// space here counts every file in the snapshot folder, so a stale staging file
+// of 100 MiB makes the check fail unless the handler removes it first. The
+// published pair stays as it was.
+func TestUpgradeSnapshotClearsStagingFilesOfAKilledSave(t *testing.T) {
+	const stale = 100 << 20
+	need := uint64(4194304)*12/10 + snapshotSpareBytes
+	setup := func(t *testing.T) *upgradeRecorder {
+		rec := &upgradeRecorder{target: "1.35.9"}
+		rec.install(t)
+		dir := filepath.Dir(rec.snapshotFile())
+		upgradeFreeBytes = func(string) (uint64, error) {
+			used := uint64(0)
+			entries, _ := os.ReadDir(dir)
+			for _, e := range entries {
+				if info, err := e.Info(); err == nil {
+					used += uint64(info.Size())
+				}
+			}
+			budget := need + 50<<20
+			if used > budget {
+				return 0, nil
+			}
+			return budget - used + uint64(len("earlier snapshot")) + 4096, nil
+		}
+		seedSnapshot(t, rec, seededFacts("1.35.4", true, true), "earlier snapshot")
+		return rec
+	}
+	partFile := func(rec *upgradeRecorder) string { return rec.snapshotFile() + ".new.part" }
+	writeSparse := func(t *testing.T, path string) {
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(stale); err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+	}
+
+	t.Run("a killed save, then a retry", func(t *testing.T) {
+		rec := setup(t)
+		factsBefore := readFile(t, rec.factsFile())
+		prev := rec.inject
+		rec.inject = func(c string) (string, error, bool) {
+			if strings.Contains(c, "[snapshot] [save]") {
+				writeSparse(t, partFile(rec))
+				return "", errors.New("etcdctl did not finish within 5m0s: context deadline exceeded"), true
+			}
+			if prev != nil {
+				return prev(c)
+			}
+			return "", nil, false
+		}
+		first := runUpgrade(t, validUpgradeRequest())
+		if first.FailedStep != "snapshot" || first.ChangesMade {
+			t.Fatalf("attempt one = %+v, want a snapshot failure", first)
+		}
+		if _, err := os.Stat(partFile(rec)); !os.IsNotExist(err) {
+			t.Errorf("the staging file of the killed save stayed: %v", err)
+		}
+		if b := readFile(t, rec.snapshotFile()); string(b) != "earlier snapshot" {
+			t.Errorf("the published snapshot changed: %q", b)
+		}
+		if b := readFile(t, rec.factsFile()); !bytes.Equal(b, factsBefore) {
+			t.Errorf("the published facts changed: %s", b)
+		}
+
+		rec.inject = nil
+		second := runUpgrade(t, validUpgradeRequest())
+		if !second.Success || second.PreUpgradeSnapshot == nil || second.PreUpgradeSnapshot.Retained {
+			t.Fatalf("the retry = %+v, want a success with a new snapshot", second)
+		}
+	})
+
+	t.Run("staging files left by a crashed agent", func(t *testing.T) {
+		rec := setup(t)
+		writeSparse(t, partFile(rec))
+		if err := os.WriteFile(rec.snapshotFile()+".new", []byte("half"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		tmp := filepath.Join(filepath.Dir(rec.factsFile()), "."+preUpgradeFactsName+".123.tmp")
+		if err := os.WriteFile(tmp, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := runUpgrade(t, validUpgradeRequest())
+		if !got.Success || got.PreUpgradeSnapshot == nil {
+			t.Fatalf("result = %+v, want a success", got)
+		}
+		for _, p := range []string{partFile(rec), rec.snapshotFile() + ".new", tmp} {
+			if _, err := os.Stat(p); !os.IsNotExist(err) {
+				t.Errorf("%s stayed: %v", p, err)
+			}
+		}
+	})
+
+	t.Run("a kept snapshot leaves the folder as it is", func(t *testing.T) {
+		rec := &upgradeRecorder{target: "1.35.9"}
+		rec.install(t)
+		seedSnapshot(t, rec, seededFacts("1.35.9", true, false), "first attempt")
+		got := runUpgrade(t, validUpgradeRequest())
+		if !got.Success || got.PreUpgradeSnapshot == nil || !got.PreUpgradeSnapshot.Retained {
+			t.Fatalf("result = %+v, want a kept snapshot", got)
+		}
+		if b := readFile(t, rec.snapshotFile()); string(b) != "first attempt" {
+			t.Errorf("the kept snapshot changed: %q", b)
+		}
+	})
+}

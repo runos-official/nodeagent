@@ -356,6 +356,11 @@ func (r *upgradeRun) replaceSnapshot(dbPath, factsPath, target string) error {
 	if err := os.Chmod(upgradeSnapshotDir, 0o700); err != nil {
 		return fmt.Errorf("cannot set mode 0700 on the snapshot folder %s: %v", upgradeSnapshotDir, err)
 	}
+	// A save that the bound killed, or an agent that stopped mid-save, leaves
+	// staging files behind (finding 2151). They count against the free space,
+	// so they go before the check. The published pair stays.
+	newPath := dbPath + ".new"
+	clearSnapshotStaging(dbPath, factsPath)
 	need := uint64(member.dbSize)*12/10 + snapshotSpareBytes
 	free, err := upgradeFreeBytes(upgradeSnapshotDir)
 	if err != nil {
@@ -366,9 +371,7 @@ func (r *upgradeRun) replaceSnapshot(dbPath, factsPath, target string) error {
 			"(1.2 times the database size of %d bytes plus 256 MiB)", upgradeSnapshotDir, free, need, member.dbSize)
 	}
 
-	newPath := dbPath + ".new"
-	discard := func() { _ = os.Remove(newPath) }
-	discard()
+	discard := func() { clearSnapshotStaging(dbPath, factsPath) }
 	began := upgradeNow()
 	sendUpgradeLog(r.progress, fmt.Sprintf("Saving the pre-upgrade etcd snapshot to %s (database %d bytes, at most %s)",
 		dbPath, member.dbSize, etcdSnapshotSaveTimeout), 1)
@@ -419,6 +422,22 @@ func (r *upgradeRun) replaceSnapshot(dbPath, factsPath, target string) error {
 	r.facts = &facts
 	r.snapshot = facts.snapshot(dbPath, false)
 	return nil
+}
+
+// clearSnapshotStaging removes the staging files of the snapshot folder: the
+// new snapshot <db>.new, the file <db>.new.part that etcdctl writes while it
+// saves and renames at the end (etcd clientv3/snapshot/v3_snapshot.go), and the
+// temporary files of an interrupted facts write. It never touches the published
+// snapshot or facts.
+func clearSnapshotStaging(dbPath, factsPath string) {
+	newPath := dbPath + ".new"
+	for _, p := range []string{newPath, newPath + ".part"} {
+		_ = os.Remove(p)
+	}
+	tmps, _ := filepath.Glob(filepath.Join(filepath.Dir(factsPath), "."+filepath.Base(factsPath)+".*.tmp"))
+	for _, p := range tmps {
+		_ = os.Remove(p)
+	}
 }
 
 // markFacts rewrites the facts of this run's snapshot with change applied.

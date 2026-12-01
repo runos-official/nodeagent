@@ -266,7 +266,12 @@ snapshot save` (at most 5 minutes), and verifies it with `etcdctl snapshot
 status`: the key count must be above zero and the revision not below the
 member revision. A failure at any point stops the upgrade with
 `failedStep: snapshot` and `changesMade: false`, before any package command.
-A failed save leaves the earlier snapshot and its facts as they were.
+A failed save leaves the earlier snapshot and its facts as they were. Before
+the space check, and after a failed save or verification, the upgrade removes
+the staging files of the folder: `pre-upgrade.db.new`, the
+`pre-upgrade.db.new.part` file that etcdctl leaves when the 5 minute bound
+stops it, and temporary facts files of an interrupted write. A file left by a
+stopped save therefore never blocks a retry.
 
 **When the upgrade keeps the snapshot and when it replaces it.** The upgrade
 keeps the existing snapshot when all of these hold:
