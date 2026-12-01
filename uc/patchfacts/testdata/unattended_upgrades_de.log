@@ -1,0 +1,7 @@
+2026-12-01 04:27:09,983 INFO Die Prüfung, ob das System mit Akkustrom läuft, wurde übersprungen. Bitte installieren Sie das Paket »powermgmt-base«, um den Stromstatus zu überprüfen und die Installation von Aktualisierungen zu überspringen, wenn das System mit Akkustrom läuft.
+2026-12-01 04:27:09,983 INFO Die Prüfung, ob die Verbindung volumenbegrenzt ist wurde übersprungen. Bitte installieren Sie das Paket »python3-gi«, um volumenbegrenzte Verbindungen zu erkennen und das Herunterladen von Aktualisierungen zu überspringen.
+2026-12-01 04:27:09,983 INFO Skript für automatische Systemaktualisierung wird gestartet
+2026-12-01 04:27:09,984 INFO Erlaubte Ursprünge sind: origin=Debian,codename=bookworm,label=Debian, origin=Debian,codename=bookworm,label=Debian-Security, origin=Debian,codename=bookworm-security,label=Debian-Security
+2026-12-01 04:27:09,984 INFO Anfangsnegativliste: 
+2026-12-01 04:27:09,984 INFO Initial whitelist (not strict): 
+2026-12-01 04:27:10,441 INFO Es wurden keine Pakete gefunden, von denen eine automatische Systemaktualisierung durchgeführt werden kann und kein ausstehendes automatisches Entfernen.

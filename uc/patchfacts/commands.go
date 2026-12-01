@@ -151,7 +151,35 @@ const (
 	// metadata refresh, on the node's own clock, whoever ran it, and it does
 	// not depend on the masked apt-daily timer.
 	pathUpdateSuccessStamp = "/var/lib/apt/periodic/update-success-stamp"
+
+	// pathPCIDevices lists the PCI devices of the node. The GPU probe reads the
+	// class and vendor file of each device below it (gpu.go).
+	pathPCIDevices = "/sys/bus/pci/devices"
+
+	// pathUnattendedLog is the log of the unattended-upgrade program. Its
+	// logrotate file rotates it monthly with compress and no delaycompress, so
+	// the newest rotated file is the .1.gz beside it (unattended.go).
+	pathUnattendedLog        = "/var/log/unattended-upgrades/unattended-upgrades.log"
+	pathUnattendedLogRotated = "/var/log/unattended-upgrades/unattended-upgrades.log.1.gz"
 )
+
+// The collector also reads PathAutomaticUpdatesBeforeInstall
+// (beforeinstall.go), the state file that `runos install` writes once. The
+// collector never writes it.
+
+// The three RunOS policy paths of contract K1. Only RunOS writes a file at
+// these paths, and every such file starts with the ownership line of
+// policy.go. The collector only reads them. They are exported because the
+// story that writes them uses the same names.
+const (
+	PathRunOSUnattendedUpgrades = "/etc/apt/apt.conf.d/52runos-unattended-upgrades"
+	PathRunOSAutoUpgrades       = "/etc/apt/apt.conf.d/21runos-auto-upgrades"
+	PathRunOSNeedrestart        = "/etc/needrestart/conf.d/50-runos.conf"
+)
+
+// RunOSPolicyPaths are the three RunOS policy paths, in the order the
+// collector reads them and names them in a field error.
+var RunOSPolicyPaths = []string{PathRunOSUnattendedUpgrades, PathRunOSAutoUpgrades, PathRunOSNeedrestart}
 
 // The package manager locks the collector probes before it refreshes the
 // metadata are commons.PackageLockPaths, the list the controlled package

@@ -333,8 +333,8 @@ func TestRefreshRunsOnTheSlowPassOnlyAndStandsDownOnALock(t *testing.T) {
 	})
 }
 
-// Criterion 5. The automatic unit state is one of masked, enabled outside RunOS
-// or unknown, and there is no managed member.
+// Criterion 5 of objective 108, with the managed state of contract K1. The
+// ownership rows are in policy_test.go.
 func TestAutomaticUpdateUnitState(t *testing.T) {
 	enabled := func(id string) string {
 		return fmt.Sprintf("Id=%s\nLoadState=loaded\nActiveState=active\nUnitFileState=enabled\n", id)
@@ -402,6 +402,9 @@ func TestAutomaticUpdateUnitState(t *testing.T) {
 			t.Errorf("state = %q, want %q: no unit schedules automatic work",
 				rec.AutomaticUpdateUnitState, UnitStateUnknown)
 		}
+		if fe := rec.FieldErrors["automaticUpdateUnitState"]; !strings.HasPrefix(fe, "units_install_nothing: ") {
+			t.Errorf("field error = %q, want the reason code units_install_nothing", fe)
+		}
 	})
 
 	t.Run("an active static service gives enabled outside RunOS", func(t *testing.T) {
@@ -437,18 +440,24 @@ func TestAutomaticUpdateUnitState(t *testing.T) {
 			t.Errorf("state = %q, want %q: that node installs nothing, so the plain reading would be wrong",
 				rec.AutomaticUpdateUnitState, UnitStateUnknown)
 		}
+		if fe := rec.FieldErrors["automaticUpdateUnitState"]; !strings.HasPrefix(fe, "units_install_nothing: ") {
+			t.Errorf("field error = %q, want the reason code units_install_nothing", fe)
+		}
 	})
 
-	t.Run("the enum has no managed member", func(t *testing.T) {
-		for _, state := range []string{UnitStateMasked, UnitStateEnabledOutsideRunOS, UnitStateUnknown} {
-			if strings.Contains(state, "manage") {
-				t.Errorf("the enum carries a managed state: %q", state)
-			}
-		}
+	t.Run("the enum has exactly four members", func(t *testing.T) {
 		// The wire form is snake_case, because three other repositories of this
 		// objective validate and render these exact words.
-		if UnitStateEnabledOutsideRunOS != "enabled_outside_runos" {
-			t.Errorf("the middle member is spelled %q, want enabled_outside_runos", UnitStateEnabledOutsideRunOS)
+		want := map[string]string{
+			"masked":                UnitStateMasked,
+			"enabled_outside_runos": UnitStateEnabledOutsideRunOS,
+			"runos_managed":         UnitStateRunOSManaged,
+			"unknown":               UnitStateUnknown,
+		}
+		for spelling, got := range want {
+			if got != spelling {
+				t.Errorf("state constant = %q, want %q", got, spelling)
+			}
 		}
 	})
 
@@ -721,6 +730,11 @@ func TestLockHeldSlowPassFixture(t *testing.T) {
 	}
 	got = append(got, '\n')
 	const golden = "testdata/lock_held_slow_pass_record.json"
+	if os.Getenv("UPDATE_GOLDEN") == "1" {
+		if err := os.WriteFile(golden, got, 0o644); err != nil {
+			t.Fatalf("write golden: %v", err)
+		}
+	}
 	want, err := os.ReadFile(golden)
 	if err != nil {
 		t.Fatalf("read golden: %v\ngot:\n%s", err, got)

@@ -226,6 +226,24 @@ version reported by `runos version` before the upgrade).
 **Optional:**
 - `/var/log/runos.log` - Recent logs (for troubleshooting)
 
+### Files the Agent Reads for the Patch Facts Report
+
+The patch facts report includes the result of the last automatic security
+install. The agent reads it from the log of the `unattended-upgrade` program,
+`/var/log/unattended-upgrades/unattended-upgrades.log`. When that file is
+missing or holds no finished run, the agent reads the newest rotated file,
+`unattended-upgrades.log.1.gz`. The agent never writes either file. It
+recognises the English messages of the program only. When the newest lines of
+the log are in another language, the report says that the result is unknown
+rather than show an older run.
+
+`runos install` writes one small state file before it changes the node:
+`/var/lib/runos/automatic-updates-before-install.json`. The file keeps the
+state of the automatic update units as the install found them. The first
+install writes the file, and later installs leave it as it is. `runos
+uninstall` keeps the file. Do not edit or delete it: the patch facts report
+reads it.
+
 ### Creating a Backup
 
 ```bash

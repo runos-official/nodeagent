@@ -85,7 +85,9 @@ func (c *Collector) exec(key string, names ...string) (string, error) {
 // zero or nil value and FieldErrors says why. Collect returns an error only
 // when it cannot produce a record at all.
 func (c *Collector) Collect(opts Options) (Record, error) {
-	var rec Record
+	// The capability is a property of this build, so every record carries it,
+	// also a record in which every read failed.
+	rec := Record{AutoUpdateCapability: AutoUpdateCapability}
 
 	c.collectRunningKernel(&rec)
 	c.collectBootTime(&rec)
@@ -117,6 +119,9 @@ func (c *Collector) Collect(opts Options) (Record, error) {
 	}
 
 	c.collectLastPackageRun(&rec)
+	c.collectLastUnattendedRun(&rec)
+	c.collectGPUPresence(&rec)
+	c.collectBeforeInstall(&rec)
 
 	// A whole second is the resolution the record needs, and it keeps the
 	// RFC 3339 text the same length for every node.
@@ -248,6 +253,15 @@ func (c *Collector) collectHeldPackages(rec *Record) (map[string]bool, bool) {
 func (c *Collector) collectUnitState(rec *Record) {
 	rec.AutomaticUpdateUnitState = UnitStateUnknown
 
+	// The policy files are read first and on their own, so the two policy
+	// fields are reported even when a unit read fails.
+	files := make([]policyFile, 0, len(RunOSPolicyPaths))
+	for _, path := range RunOSPolicyPaths {
+		files = append(files, c.readPolicyFile(path))
+	}
+	policyFields(rec, files)
+	kernelPackagesExcluded(rec, files)
+
 	states := make([]unitState, 0, len(automaticUpdateUnits))
 	for _, unit := range automaticUpdateUnits {
 		out, err := c.exec(cmdSystemctlShow, unit)
@@ -260,6 +274,11 @@ func (c *Collector) collectUnitState(rec *Record) {
 			rec.noteFieldError("automaticUpdateUnitState", fmt.Sprintf("systemctl show %s: %v", unit, err))
 			return
 		}
+		if st.id == "" {
+			// The ownership rule names a unit by its id, so a reply with no Id
+			// line takes the name the collector asked about.
+			st.id = unit
+		}
 		states = append(states, st)
 	}
 
@@ -268,7 +287,11 @@ func (c *Collector) collectUnitState(rec *Record) {
 		rec.noteFieldError("automaticUpdateUnitState", fmt.Sprintf("apt-config dump APT::Periodic failed: %v", err))
 		return
 	}
-	rec.AutomaticUpdateUnitState = decideUnitState(states, parseAptConfig(periodicOut))
+	state, reason := decideUnitState(states, parseAptConfig(periodicOut), files)
+	rec.AutomaticUpdateUnitState = state
+	if reason != "" {
+		rec.noteFieldError("automaticUpdateUnitState", reason)
+	}
 }
 
 // refreshMetadata runs the one writing row, on a slow pass only, and only when

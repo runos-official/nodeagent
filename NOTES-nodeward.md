@@ -102,7 +102,7 @@ produce from its own descriptor. Neither guard can see nodeward's copy.
 
 Nodeward must register `NodePatchFactsToServer` in its instruction map. A missing map entry silently drops every report.
 
-The message uses the existing agent-request lane. Its `JsonB64` field contains base64-encoded JSON with these 17 fields:
+The message uses the existing agent-request lane. Its `JsonB64` field contains base64-encoded JSON with these 20 fields:
 
 ```text
 collectedAt
@@ -120,9 +120,16 @@ packageMetadataSource
 lastPackageRunAt
 bootTime
 automaticUpdateUnitState
+autoUpdateCapability
+autoUpdatePolicyPresent
+autoUpdatePolicyVersion
 heldPackages
 fieldErrors
 ```
+
+`automaticUpdateUnitState` is one of `masked`, `enabled_outside_runos`, `runos_managed` or `unknown`. `autoUpdateCapability` is an integer and never null. `autoUpdatePolicyPresent` is a boolean; the agent omits it, and never sends null, when a RunOS policy path cannot be read and no ownership line was found. `autoUpdatePolicyVersion` is an integer or null. An agent released before v1.10.0 sends none of the three fields and never sends `runos_managed`.
+
+Nodeward and Conductor must accept `runos_managed` and the three fields before an agent of v1.10.0 or later reaches the same environment. An agent of v1.10.0 sends the three fields in every record, so a validator that refuses an unknown field drops every record of that agent.
 
 Nodeward must reply on the same tag with this base64-encoded JSON shape:
 

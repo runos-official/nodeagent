@@ -20,6 +20,8 @@ successful 'runos register'.`,
 	Example: `  # VPN already up; install Kubernetes only:
   sudo runos install k8s`,
 	Args: cobra.NoArgs,
+	// PreRun records the automatic update state before anything changes it.
+	PreRun: recordStateBeforeInstall,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		defer agentstream.MarkNodePatchFactsAfterInstall()
 		// Sync peer so that we can join a cluster

@@ -54,6 +54,7 @@ type fakeNode struct {
 	lockErr    error
 
 	files    map[string]string
+	fileErrs map[string]error
 	modTimes map[string]time.Time
 	dirs     map[string][]fakeDirEntry
 
@@ -105,6 +106,9 @@ func (n *fakeNode) collector() *Collector {
 			return n.dispatch(name, args)
 		},
 		readFile: func(path string) ([]byte, error) {
+			if err, ok := n.fileErrs[path]; ok {
+				return nil, err
+			}
 			body, ok := n.files[path]
 			if !ok {
 				return nil, notExist(path)
@@ -233,7 +237,7 @@ func unitsFromBlocks(t *testing.T, capture string) map[string]string {
 // days old. testdata/README.md records what each fixture is.
 func capturedNode(t *testing.T) *fakeNode {
 	t.Helper()
-	return &fakeNode{
+	node := &fakeNode{
 		unameOut:          "6.8.0-147-generic\n",
 		dpkgKernelsOut:    fixture(t, "dpkg_query_kernels_generic.txt"),
 		showholdOut:       fixture(t, "apt_mark_showhold_kube_trio.txt"),
@@ -253,6 +257,9 @@ func capturedNode(t *testing.T) *fakeNode {
 		},
 		now: time.Unix(1794163948, 0).UTC(),
 	}
+	// The PCI tree was NOT captured: the capture did not read /sys. The node
+	// gets a host bridge and a network device, the tree of a node with no GPU.
+	return withPCI(node, hostBridge, netDevice)
 }
 
 // capturedSecurityNames are the twenty-five security updates waiting on that node,
