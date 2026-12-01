@@ -289,7 +289,9 @@ sends its value again later. A stop would interrupt dpkg. A mask would too:
 a masked unit loads as `/dev/null`, so systemd gives the running install the
 default start timeout of 90 seconds and then stops it. Removing the needrestart
 drop-in during a run would let the rest of the run restart the RunOS services.
-When the agent cannot read whether an install runs, it changes no file and
+When an install starts while the agent masks the units, the agent puts every
+unit back as it found it, changes no file and answers `install_running`. When
+the agent cannot read whether an install runs, it changes no file and
 answers `state_unreadable`. A failure part way leaves the five units masked,
 except `apt-daily-upgrade.service` when it runs an install or when the agent
 cannot tell. `runos uninstall` runs "off" before it removes the node.

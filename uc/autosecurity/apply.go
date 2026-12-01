@@ -303,14 +303,51 @@ func (n *Node) applyLocked(ctx context.Context, req Request) Reply {
 	return n.off(ctx)
 }
 
-// The two maskAll errors after which no file may change.
+// The maskAll errors after which no file may change.
 var (
 	// errInstallRunning: an install runs, so upgradeService stays unmasked.
 	errInstallRunning = errors.New(upgradeService + " runs an install, so it stays unmasked until the run ends")
 	// errInstallUnknown: the activity read failed, so RunOS cannot tell
 	// whether an install runs. upgradeService stays unmasked.
 	errInstallUnknown = errors.New("RunOS cannot tell whether " + upgradeService + " runs an install, so it stays unmasked")
+	// errUnitsUnreadable: the unit states could not be read before any
+	// change, so nothing changed.
+	errUnitsUnreadable = errors.New("cannot read the automatic package units before the change")
+	// errRestoreFailed: an aborted apply could not put the units back as it
+	// found them. The node changed, so the reply is not retryable.
+	errRestoreFailed = errors.New("the units could not be put back as the apply found them")
 )
+
+// unitSnap is the state of one unit before an apply changes it.
+type unitSnap struct{ loadState, activeState string }
+
+// unitStates reads the load and active state of the five units.
+func (n *Node) unitStates(ctx context.Context) (map[string]unitSnap, error) {
+	out, err := n.command(ctx, "systemctl", append([]string{"show", "--property=Id,LoadState,ActiveState"}, units...)...)
+	if err != nil {
+		return nil, err
+	}
+	// systemctl show prints one block per unit, separated by a blank line,
+	// with the properties in its own order, so each block is read whole.
+	states := map[string]unitSnap{}
+	for _, block := range strings.Split(strings.ReplaceAll(out, "\r", ""), "\n\n") {
+		props := map[string]string{}
+		for _, line := range strings.Split(block, "\n") {
+			if key, value, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+				props[key] = value
+			}
+		}
+		if id := props["Id"]; id != "" {
+			states[id] = unitSnap{loadState: props["LoadState"], activeState: props["ActiveState"]}
+		}
+	}
+	for _, u := range units {
+		if states[u].loadState == "" {
+			return nil, fmt.Errorf("systemctl show printed no LoadState for %s", u)
+		}
+	}
+	return states, nil
+}
 
 // maskAll stops the two timers and masks the five units. It stops no service,
 // and it never leaves a running install masked, also when a read fails or the
@@ -322,16 +359,40 @@ var (
 //     the window, or a failed read, unmasks upgradeService at once, on that
 //     same context, long before the 90 second masked timeout.
 //
+// With restore set (the first mask of "on" and "off"), an abort for a run or
+// an unknown activity also puts every unit back as maskAll found it: it
+// unmasks the units it masked and starts the timers it stopped. So a
+// retryable reply leaves the node as the attempt found it (findings 2188 and
+// 2190), and the start check finds a managed node again on its next try. The
+// re-mask after a failure passes restore false, because its job is to mask.
+//
 // It returns errInstallRunning or errInstallUnknown (wrapped) when it left
-// upgradeService unmasked; the caller must then change no file.
-func (n *Node) maskAll(ctx context.Context) error {
+// upgradeService unmasked, errUnitsUnreadable when nothing changed, and
+// errRestoreFailed when the restore failed; the caller must then change no
+// file.
+func (n *Node) maskAll(ctx context.Context, restore bool) error {
+	var before map[string]unitSnap
+	if restore {
+		b, err := n.unitStates(ctx)
+		if err != nil {
+			return fmt.Errorf("%w: %v", errUnitsUnreadable, err)
+		}
+		before = b
+	}
 	if _, err := n.command(ctx, "systemctl", append([]string{"stop"}, timers...)...); err != nil {
 		return err
 	}
 	running, err := n.installRunning(ctx)
-	if err != nil {
-		// Nothing is masked yet.
-		return fmt.Errorf("%w: %v", errInstallUnknown, err)
+	if err != nil || (running && restore) {
+		// Nothing is masked yet; only the timers stopped.
+		cause := errInstallRunning
+		if err != nil {
+			cause = fmt.Errorf("%w: %v", errInstallUnknown, err)
+		}
+		if restore {
+			return n.restoreUnits(before, cause)
+		}
+		return cause
 	}
 	toMask := units
 	if running {
@@ -354,26 +415,63 @@ func (n *Node) maskAll(ctx context.Context) error {
 	defer cancel()
 	running, err = n.installRunning(rctx)
 	if err != nil || running {
-		result := errInstallRunning
+		cause := errInstallRunning
 		if err != nil {
-			result = fmt.Errorf("%w: %v", errInstallUnknown, err)
+			cause = fmt.Errorf("%w: %v", errInstallUnknown, err)
 		}
 		if _, uerr := n.command(rctx, "systemctl", "unmask", upgradeService); uerr != nil {
-			return fmt.Errorf("%w; the unmask of %s failed: %v", result, upgradeService, uerr)
+			return fmt.Errorf("%w; %w: the unmask of %s failed: %v", cause, errRestoreFailed, upgradeService, uerr)
 		}
-		return result
+		if restore {
+			return n.restoreUnits(before, cause)
+		}
+		return cause
 	}
 	return maskErr
 }
 
+// restoreUnits puts the units back as before held them, on a context of its
+// own: it unmasks every unit that was not masked, and starts every timer that
+// was active. It returns cause when the restore worked, and cause joined with
+// errRestoreFailed when it did not.
+func (n *Node) restoreUnits(before map[string]unitSnap, cause error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*n.timeout())
+	defer cancel()
+	var unmask, start []string
+	for _, u := range units {
+		if before[u].loadState != "masked" {
+			unmask = append(unmask, u)
+		}
+	}
+	for _, t := range timers {
+		if before[t].activeState == "active" {
+			start = append(start, t)
+		}
+	}
+	if len(unmask) > 0 {
+		if _, err := n.command(ctx, "systemctl", append([]string{"unmask"}, unmask...)...); err != nil {
+			return fmt.Errorf("%w; %w: %v", cause, errRestoreFailed, err)
+		}
+	}
+	if len(start) > 0 {
+		if _, err := n.command(ctx, "systemctl", append([]string{"start"}, start...)...); err != nil {
+			return fmt.Errorf("%w; %w: %v", cause, errRestoreFailed, err)
+		}
+	}
+	return cause
+}
+
 // maskFailure is the reply of a maskAll error before any file changed. After
-// errInstallRunning or errInstallUnknown it does not mask again, because a
-// mask could kill the run.
+// one of the maskAll errors that guard a run it does not mask again, because
+// a mask could kill the run. Only install_running and busy are retryable,
+// and maskAll answers install_running only after it restored the units.
 func (n *Node) maskFailure(code string, err error) Reply {
 	switch {
+	case errors.Is(err, errRestoreFailed):
+		return n.reply(ResultFailed, failed(ReasonUnitChangeFailed, "%v; no file changed", err))
 	case errors.Is(err, errInstallRunning):
-		return n.reply(ResultFailed, failed(ReasonInstallRunning, "%v; no file changed", err))
-	case errors.Is(err, errInstallUnknown):
+		return n.reply(ResultFailed, failed(ReasonInstallRunning, "%v; the units are as the apply found them and no file changed", err))
+	case errors.Is(err, errInstallUnknown), errors.Is(err, errUnitsUnreadable):
 		return n.reply(ResultFailed, failed(ReasonStateUnreadable, "%v; no file changed", err))
 	}
 	return n.reply(ResultFailed, n.remask(failed(code, "%v; no file changed", err)))
@@ -384,7 +482,7 @@ func (n *Node) maskFailure(code string, err error) Reply {
 func (n *Node) remask(reason string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*n.timeout())
 	defer cancel()
-	if err := n.maskAll(ctx); err != nil {
+	if err := n.maskAll(ctx, false); err != nil {
 		return reason + "; the units could not all be masked again: " + err.Error()
 	}
 	return reason
@@ -404,7 +502,7 @@ func (n *Node) on(ctx context.Context, force bool) Reply {
 		return n.reply(ResultFailed, failed(ReasonWriteFailed, "cannot render the policy: %v", err))
 	}
 
-	if err := n.maskAll(ctx); err != nil {
+	if err := n.maskAll(ctx, true); err != nil {
 		return n.maskFailure(ReasonUnitChangeFailed, err)
 	}
 
@@ -455,8 +553,8 @@ func (n *Node) on(ctx context.Context, force bool) Reply {
 // off masks the units and then removes the RunOS files. It removes a file only
 // when the file carries an ownership line, and it changes no Ubuntu file.
 func (n *Node) off(ctx context.Context) Reply {
-	if err := n.maskAll(ctx); err != nil {
-		if errors.Is(err, errInstallRunning) || errors.Is(err, errInstallUnknown) {
+	if err := n.maskAll(ctx, true); err != nil {
+		if errors.Is(err, errInstallRunning) || errors.Is(err, errInstallUnknown) || errors.Is(err, errUnitsUnreadable) || errors.Is(err, errRestoreFailed) {
 			return n.maskFailure(ReasonMaskFailed, err)
 		}
 		return n.reply(ResultFailed, failed(ReasonMaskFailed, "%v; no file was removed", err))

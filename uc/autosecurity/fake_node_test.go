@@ -224,12 +224,19 @@ func (f *fakeNode) run(ctx context.Context, name string, args ...string) (string
 	}
 	switch {
 	case isShow:
-		unit := args[len(args)-1]
-		u, ok := f.units[unit]
-		if !ok {
-			return "", fmt.Errorf("no unit %s", unit)
+		// systemctl show prints one block per unit, separated by a blank line.
+		var blocks []string
+		for _, unit := range args[1:] {
+			if strings.HasPrefix(unit, "--") {
+				continue
+			}
+			u, ok := f.units[unit]
+			if !ok {
+				return "", fmt.Errorf("no unit %s", unit)
+			}
+			blocks = append(blocks, fmt.Sprintf("Id=%s\nLoadState=%s\nUnitFileState=%s\nActiveState=%s\n", unit, u.load, u.file, u.active))
 		}
-		return fmt.Sprintf("Id=%s\nLoadState=%s\nUnitFileState=%s\nActiveState=%s\n", unit, u.load, u.file, u.active), nil
+		return strings.Join(blocks, "\n"), nil
 	case argv == "apt-config dump APT::Periodic":
 		return f.aptDump("APT::Periodic"), nil
 	case argv == "apt-config dump Unattended-Upgrade APT::Periodic":
@@ -237,6 +244,14 @@ func (f *fakeNode) run(ctx context.Context, name string, args ...string) (string
 	case name == "systemctl" && args[0] == "stop":
 		for _, unit := range args[1:] {
 			f.unit(unit).active = "inactive"
+		}
+	case name == "systemctl" && args[0] == "start":
+		for _, unit := range args[1:] {
+			u := f.unit(unit)
+			if u.load == "masked" {
+				return "Unit is masked.", errors.New("exit status 1")
+			}
+			u.active = "active"
 		}
 	case name == "systemctl" && args[0] == "mask":
 		for _, unit := range args[1:] {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -800,4 +801,170 @@ func TestUnreadableTargetIsNotWritten(t *testing.T) {
 	if !f.unitsMasked() {
 		t.Error("the units are not masked")
 	}
+}
+
+// unitSnapshot is the state of the five units, for a before and after
+// comparison.
+func unitSnapshot(f *fakeNode) map[string]fakeUnit {
+	out := map[string]fakeUnit{}
+	for name, u := range f.units {
+		out[name] = *u
+	}
+	return out
+}
+
+// sameUnitsBut fails when a unit other than skip differs from before.
+func sameUnitsBut(t *testing.T, f *fakeNode, before map[string]fakeUnit, skip, what string) {
+	t.Helper()
+	for name, b := range before {
+		if name == skip {
+			continue
+		}
+		if got := *f.units[name]; got != b {
+			t.Errorf("%s: %s is %+v after the abort, want %+v as before", what, name, got, b)
+		}
+	}
+}
+
+// The mask windows in which an install can start inside an apply: after the
+// timer stop and before the pre-mask check, and during the mask itself.
+var maskWindows = []struct {
+	name string
+	call string
+}{
+	{"after the timer stop", stopCall},
+	{"during the mask", maskCall},
+}
+
+// Findings 2188 and 2190 (repeat of 2172). RULE: a retryable reply
+// (install_running, busy) leaves the node as the attempt found it. An apply
+// that aborts with install_running after it stopped the timers or masked
+// units restores them first.
+func TestRetryableAbortRestoresTheUnits(t *testing.T) {
+	for _, w := range maskWindows {
+		for _, enabled := range []bool{true, false} {
+			what := fmt.Sprintf("%s, enabled=%t", w.name, enabled)
+			f := newManagedNode(t, false, false)
+			before := unitSnapshot(f)
+			f.afterNth(w.call, 1, func() { f.units["apt-daily-upgrade.service"].active = "active" })
+			r := apply(t, f, Request{Enabled: enabled})
+			wantResult(t, r, ResultFailed, ReasonInstallRunning)
+			if !r.Retryable() {
+				t.Errorf("%s: reply %+v is not retryable", what, r)
+			}
+			if r.AutomaticUpdateUnitState != patchfacts.UnitStateRunOSManaged {
+				t.Errorf("%s: state = %q (%s), want runos_managed as before", what, r.AutomaticUpdateUnitState, r.Reason)
+			}
+			sameUnitsBut(t, f, before, "apt-daily-upgrade.service", what)
+			if u := f.units["apt-daily-upgrade.service"]; u.load == "masked" || u.active != "active" {
+				t.Errorf("%s: the install is %+v, want it unmasked and running", what, u)
+			}
+			noFileChange(t, f, what)
+		}
+	}
+}
+
+// A restore that fails is not retryable: the node changed, so the caller
+// must report it.
+func TestFailedRestoreIsNotRetryable(t *testing.T) {
+	f := newManagedNode(t, false, false)
+	f.afterNth(maskCall, 1, func() {
+		f.units["apt-daily-upgrade.service"].active = "active"
+		f.fail["systemctl start"] = errors.New("exit status 1")
+	})
+	r := apply(t, f, Request{Enabled: true})
+	if r.Retryable() {
+		t.Errorf("reply %+v is retryable after a failed restore", r)
+	}
+	wantResult(t, r, ResultFailed, ReasonUnitChangeFailed)
+	runningNotMasked(t, f, "failed restore")
+	noFileChange(t, f, "failed restore")
+}
+
+// Findings 2188 and 2190: the agent start check through an install that
+// starts in either mask window. The first attempt changes nothing; after the
+// install the second attempt rewrites the policy once, with both timers
+// enabled and the exclusion on.
+func TestStartCheckSurvivesAnInstallInEitherMaskWindow(t *testing.T) {
+	for _, w := range maskWindows {
+		t.Run(w.name, func(t *testing.T) {
+			f := newManagedNode(t, false, false)
+			f.gpu = patchfacts.GPUPresent
+			f.afterNth(w.call, 1, func() { f.units["apt-daily-upgrade.service"].active = "active" })
+			rewrites := 0
+
+			changed, r := f.node().StartCheck(context.Background())
+			if changed {
+				rewrites++
+			}
+			if changed || !r.Retryable() {
+				t.Fatalf("attempt 1: changed=%t reply %+v, want no change and a retryable reply", changed, r)
+			}
+			if st := f.node().read(); st.State != patchfacts.UnitStateRunOSManaged {
+				t.Fatalf("attempt 1 left the node %s (%s), want runos_managed", st.State, st.Reason)
+			}
+
+			f.units["apt-daily-upgrade.service"].active = "inactive"
+			changed, r = f.node().StartCheck(context.Background())
+			if changed {
+				rewrites++
+			}
+			wantResult(t, r, ResultApplied, "")
+			if rewrites != 1 {
+				t.Errorf("rewrites = %d, want 1", rewrites)
+			}
+			if r.KernelPackagesExcluded == nil || !*r.KernelPackagesExcluded {
+				t.Errorf("kernelPackagesExcluded = %v, want true", r.KernelPackagesExcluded)
+			}
+			for _, timer := range []string{"apt-daily.timer", "apt-daily-upgrade.timer"} {
+				if u := f.units[timer]; u.load == "masked" || u.file != "enabled" || u.active != "active" {
+					t.Errorf("%s is %+v, want enabled and active", timer, u)
+				}
+			}
+		})
+	}
+}
+
+// unitStates reads the real multi-unit output of systemctl show (captured on
+// a lab node, masked and managed), also with the properties in another order.
+func TestUnitStatesParsesRealOutput(t *testing.T) {
+	for file, want := range map[string]map[string]unitSnap{
+		"testdata/systemctl_show_units_masked.txt": {
+			"apt-daily.timer": {"masked", "inactive"}, "apt-daily.service": {"masked", "inactive"},
+			"apt-daily-upgrade.timer": {"masked", "inactive"}, "apt-daily-upgrade.service": {"masked", "inactive"},
+			"unattended-upgrades.service": {"masked", "inactive"},
+		},
+		"testdata/systemctl_show_units_managed.txt": {
+			"apt-daily.timer": {"loaded", "active"}, "apt-daily.service": {"loaded", "inactive"},
+			"apt-daily-upgrade.timer": {"loaded", "active"}, "apt-daily-upgrade.service": {"loaded", "inactive"},
+		},
+	} {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, text := range []string{string(raw), reorderProps(string(raw))} {
+			n := &Node{Run: func(context.Context, string, ...string) (string, error) { return text, nil }, CommandTimeout: time.Second}
+			got, err := n.unitStates(context.Background())
+			if err != nil {
+				t.Fatalf("%s: %v", file, err)
+			}
+			for unit, w := range want {
+				if got[unit] != w {
+					t.Errorf("%s: %s = %+v, want %+v", file, unit, got[unit], w)
+				}
+			}
+		}
+	}
+}
+
+// reorderProps reverses the lines of each block, so Id comes last.
+func reorderProps(s string) string {
+	blocks := strings.Split(s, "\n\n")
+	for i, b := range blocks {
+		lines := strings.Split(strings.TrimSpace(b), "\n")
+		slices.Reverse(lines)
+		blocks[i] = strings.Join(lines, "\n")
+	}
+	return strings.Join(blocks, "\n\n")
 }
