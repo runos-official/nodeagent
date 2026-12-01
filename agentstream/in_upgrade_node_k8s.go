@@ -3,6 +3,7 @@ package agentstream
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -25,7 +26,9 @@ const (
 // Command runners for the upgrade. Tests replace them. upgradeRunShell is
 // only for constant commands and for apt-get, which keeps its hang retry; every
 // request value it carries is validated and quoted. Everything else runs
-// without a shell.
+// without a shell. A package command that takes a package lock runs through
+// upgradePackageShell, which waits for the lock on upgradeNow, upgradeSleep
+// and upgradeLockProbe.
 var (
 	upgradeRunShell   = commons.ExecuteCommandGetResponse2
 	upgradeRunArgv    = commons.ExecuteArgvGetResponse
@@ -33,6 +36,8 @@ var (
 	upgradeWriteFile  = os.WriteFile
 	upgradeHostname   = commons.GetHostname
 	upgradeSleep      = time.Sleep
+	upgradeNow        = time.Now
+	upgradeLockProbe  = commons.PackageLockHeld
 )
 
 // kubernetesAptSourcePath is the apt source list the upgrade writes.
@@ -46,11 +51,17 @@ type upgradeNodeK8sRequest struct {
 	IsFirstCp               bool   `json:"isFirstCp"`
 }
 
+// upgradeReasonPackageLockTimeout is the reason of an upgrade that gave up
+// because another process held the package lock for longer than
+// commons.PackageLockCeiling. Every other failure sends no reason.
+const upgradeReasonPackageLockTimeout = "package_lock_timeout"
+
 type upgradeNodeK8sResponse struct {
 	Success         bool   `json:"success"`
 	Message         string `json:"message"`
 	PreviousVersion string `json:"previousVersion"`
 	NewVersion      string `json:"newVersion"`
+	Reason          string `json:"reason,omitempty"`
 }
 
 type upgradeNodeK8sLog struct {
@@ -66,7 +77,7 @@ func HandleUpgradeNodeK8s(instruction *pb.ToNodeAgent) (*pb.FromNodeAgent, error
 	return handleUpgradeNodeK8s(instruction, NewProgressTagger(instruction))
 }
 
-func handleUpgradeNodeK8s(instruction *pb.ToNodeAgent, progress *ProgressTagger) (*pb.FromNodeAgent, error) {
+func handleUpgradeNodeK8s(instruction *pb.ToNodeAgent, progress *ProgressTagger) (result *pb.FromNodeAgent, _ error) {
 	roslog.I("Executing HandleUpgradeNodeK8s")
 	tag := instruction.Tag
 
@@ -137,8 +148,8 @@ func handleUpgradeNodeK8s(instruction *pb.ToNodeAgent, progress *ProgressTagger)
 	if err := upgradeWriteFile(kubernetesAptSourcePath, []byte(source), 0o644); err != nil {
 		return failUpgrade(progress, previous, tag, "writing kubernetes.list failed: %v", err), nil
 	}
-	if out, err := upgradeRunShell("apt-get update"); err != nil {
-		return failUpgrade(progress, previous, tag, "apt-get update failed: %v (%s)", err, tailOutput(out, 500)), nil
+	if out, err := upgradePackageShell(progress, commons.AptGetShell("update")); err != nil {
+		return failUpgradePackageStep(progress, previous, tag, "apt-get update", err, out), nil
 	}
 
 	// The node install holds containerd, cri-tools and kubernetes-cni (FCR 933),
@@ -150,9 +161,9 @@ func handleUpgradeNodeK8s(instruction *pb.ToNodeAgent, progress *ProgressTagger)
 		if runtimeHeld {
 			return nil
 		}
-		out, err := upgradeRunShell(commons.AptMarkInstalledCommand("hold", commons.UpgradeMovedPackages))
+		out, err := upgradePackageShell(progress, commons.AptMarkInstalledCommand("hold", commons.UpgradeMovedPackages))
 		if err != nil {
-			return fmt.Errorf("apt-mark hold runtime packages failed: %v (%s)", err, tailOutput(out, 500))
+			return &upgradePackageStepError{step: "apt-mark hold runtime packages", err: err, out: out}
 		}
 		runtimeHeld = true
 		return nil
@@ -169,20 +180,41 @@ func handleUpgradeNodeK8s(instruction *pb.ToNodeAgent, progress *ProgressTagger)
 	}()
 
 	sendUpgradeLog(progress, "Releasing the apt hold on containerd, cri-tools and kubernetes-cni for the upgrade", 1)
-	if out, err := upgradeRunShell(commons.AptMarkInstalledCommand("unhold", commons.UpgradeMovedPackages)); err != nil {
-		return failUpgrade(progress, previous, tag, "apt-mark unhold runtime packages failed: %v (%s)", err, tailOutput(out, 500)), nil
+	if out, err := upgradePackageShell(progress, commons.AptMarkInstalledCommand("unhold", commons.UpgradeMovedPackages)); err != nil {
+		return failUpgradePackageStep(progress, previous, tag, "apt-mark unhold runtime packages", err, out), nil
 	}
 
+	// The same safety net for kubeadm, kubelet and kubectl (finding 403). The
+	// steps below release them one by one and hold each again after its
+	// install, but a failed install returned before that hold and left the
+	// package open to a plain apt-get upgrade. trioHeld turns true once both
+	// in-line holds succeeded; before that, every return holds all three
+	// again. A hold of a held package changes nothing. The list comes from the
+	// one package table.
+	trioHeld := false
+	defer func() {
+		if trioHeld {
+			return
+		}
+		out, err := upgradePackageShell(progress, commons.AptMarkInstalledCommand("hold", commons.KubernetesHeldPackages))
+		if err == nil {
+			return
+		}
+		msg := fmt.Sprintf("apt-mark hold kubeadm kubelet kubectl failed: %v (%s)", err, tailOutput(out, 500))
+		sendUpgradeLog(progress, msg, 3)
+		result = appendUpgradeFailureNote(result, "kubeadm, kubelet and kubectl may be unheld: "+msg)
+	}()
+
 	sendUpgradeLog(progress, fmt.Sprintf("Installing kubeadm %s", req.TargetKubernetesVersion), 1)
-	if out, err := upgradeRunShell("apt-mark unhold kubeadm"); err != nil {
-		return failUpgrade(progress, previous, tag, "apt-mark unhold kubeadm failed: %v (%s)", err, tailOutput(out, 500)), nil
+	if out, err := upgradePackageShell(progress, "apt-mark unhold kubeadm"); err != nil {
+		return failUpgradePackageStep(progress, previous, tag, "apt-mark unhold kubeadm", err, out), nil
 	}
-	kubeadmCmd := "apt-get install -y " + shellQuote("kubeadm="+req.TargetKubernetesVersion+"-*")
-	if out, err := upgradeRunShell(kubeadmCmd); err != nil {
-		return failUpgrade(progress, previous, tag, "kubeadm install failed: %v (%s)", err, tailOutput(out, 500)), nil
+	kubeadmCmd := commons.AptGetShell("install -y " + shellQuote("kubeadm="+req.TargetKubernetesVersion+"-*"))
+	if out, err := upgradePackageShell(progress, kubeadmCmd); err != nil {
+		return failUpgradePackageStep(progress, previous, tag, "kubeadm install", err, out), nil
 	}
-	if out, err := upgradeRunShell("apt-mark hold kubeadm"); err != nil {
-		return failUpgrade(progress, previous, tag, "apt-mark hold kubeadm failed: %v (%s)", err, tailOutput(out, 500)), nil
+	if out, err := upgradePackageShell(progress, "apt-mark hold kubeadm"); err != nil {
+		return failUpgradePackageStep(progress, previous, tag, "apt-mark hold kubeadm", err, out), nil
 	}
 
 	forwardKubeadmProgress := func(line string) {
@@ -216,29 +248,34 @@ func handleUpgradeNodeK8s(instruction *pb.ToNodeAgent, progress *ProgressTagger)
 	}
 
 	sendUpgradeLog(progress, fmt.Sprintf("Installing kubelet and kubectl %s", req.TargetKubernetesVersion), 1)
-	if out, err := upgradeRunShell("apt-mark unhold kubelet kubectl"); err != nil {
-		return failUpgrade(progress, previous, tag, "apt-mark unhold kubelet kubectl failed: %v (%s)", err, tailOutput(out, 500)), nil
+	if out, err := upgradePackageShell(progress, "apt-mark unhold kubelet kubectl"); err != nil {
+		return failUpgradePackageStep(progress, previous, tag, "apt-mark unhold kubelet kubectl", err, out), nil
 	}
-	kubeletCmd := "apt-get install -y " + shellQuote("kubelet="+req.TargetKubernetesVersion+"-*") +
-		" " + shellQuote("kubectl="+req.TargetKubernetesVersion+"-*")
-	if out, err := upgradeRunShell(kubeletCmd); err != nil {
-		return failUpgrade(progress, previous, tag, "kubelet/kubectl install failed: %v (%s)", err, tailOutput(out, 500)), nil
+	kubeletCmd := commons.AptGetShell("install -y " + shellQuote("kubelet="+req.TargetKubernetesVersion+"-*") +
+		" " + shellQuote("kubectl="+req.TargetKubernetesVersion+"-*"))
+	if out, err := upgradePackageShell(progress, kubeletCmd); err != nil {
+		return failUpgradePackageStep(progress, previous, tag, "kubelet/kubectl install", err, out), nil
 	}
-	if out, err := upgradeRunShell("apt-mark hold kubelet kubectl"); err != nil {
-		return failUpgrade(progress, previous, tag, "apt-mark hold kubelet kubectl failed: %v (%s)", err, tailOutput(out, 500)), nil
+	if out, err := upgradePackageShell(progress, "apt-mark hold kubelet kubectl"); err != nil {
+		return failUpgradePackageStep(progress, previous, tag, "apt-mark hold kubelet kubectl", err, out), nil
 	}
+	trioHeld = true
 
 	currentContainerd := getCurrentContainerdVersion()
 	if containerdNeedsInstall(currentContainerd, req.TargetContainerdVersion) {
 		sendUpgradeLog(progress, fmt.Sprintf("Upgrading containerd %s → %s", currentContainerd, req.TargetContainerdVersion), 1)
-		cmd := "apt-get install -y " + shellQuote("containerd="+req.TargetContainerdVersion+"-*")
-		if out, err := upgradeRunShell(cmd); err != nil {
-			return failUpgrade(progress, previous, tag, "containerd upgrade failed: %v (%s)", err, tailOutput(out, 500)), nil
+		cmd := commons.AptGetShell("install -y " + shellQuote("containerd="+req.TargetContainerdVersion+"-*"))
+		if out, err := upgradePackageShell(progress, cmd); err != nil {
+			return failUpgradePackageStep(progress, previous, tag, "containerd upgrade", err, out), nil
 		}
 	} else {
 		sendUpgradeLog(progress, fmt.Sprintf("containerd already at %s", req.TargetContainerdVersion), 1)
 	}
 	if err := holdRuntime(); err != nil {
+		var stepErr *upgradePackageStepError
+		if errors.As(err, &stepErr) {
+			return failUpgradePackageStep(progress, previous, tag, stepErr.step, stepErr.err, stepErr.out), nil
+		}
 		return failUpgrade(progress, previous, tag, "%v", err), nil
 	}
 
@@ -355,12 +392,15 @@ func sendUpgradeLog(progress *ProgressTagger, message string, severity int) {
 }
 
 func buildUpgradeResponse(success bool, message, prev, newV, tag string) *pb.FromNodeAgent {
-	resp := upgradeNodeK8sResponse{
+	return encodeUpgradeResponse(upgradeNodeK8sResponse{
 		Success:         success,
 		Message:         message,
 		PreviousVersion: prev,
 		NewVersion:      newV,
-	}
+	}, tag)
+}
+
+func encodeUpgradeResponse(resp upgradeNodeK8sResponse, tag string) *pb.FromNodeAgent {
 	data, _ := json.Marshal(resp)
 	return &pb.FromNodeAgent{
 		JsonB64: base64.StdEncoding.EncodeToString(data),
@@ -373,6 +413,78 @@ func failUpgrade(progress *ProgressTagger, prev, tag, format string, args ...any
 	msg := fmt.Sprintf(format, args...)
 	sendUpgradeLog(progress, msg, 3)
 	return buildUpgradeResponse(false, msg, prev, "", tag)
+}
+
+// upgradePackageShell runs a package command that takes a package lock. It
+// waits for the lock before the command and after a lock refusal, for at most
+// commons.PackageLockCeiling, and sends a wait line to the upgrade log when the
+// wait starts and each 30 seconds after that.
+func upgradePackageShell(progress *ProgressTagger, command string) (string, error) {
+	wait := commons.PackageLockWait{
+		Ceiling: commons.PackageLockCeiling,
+		Probe:   upgradeLockProbe,
+		Now:     upgradeNow,
+		Sleep:   upgradeSleep,
+		Progress: func(lock string, waited time.Duration) {
+			if lock == "" {
+				lock = "held by another process"
+			}
+			sendUpgradeLog(progress, fmt.Sprintf("Waiting for the package lock (%s): %s so far, at most %s",
+				lock, waited.Round(time.Second), commons.PackageLockCeiling), 2)
+		},
+	}
+	return wait.Run(func() (string, error) { return upgradeRunShell(command) })
+}
+
+// upgradePackageStepError is the failure of one package step, kept whole so
+// the caller can tell a lock timeout from any other failure.
+type upgradePackageStepError struct {
+	step string
+	err  error
+	out  string
+}
+
+func (e *upgradePackageStepError) Error() string {
+	return fmt.Sprintf("%s failed: %v (%s)", e.step, e.err, tailOutput(e.out, 500))
+}
+
+func (e *upgradePackageStepError) Unwrap() error { return e.err }
+
+// failUpgradePackageStep fails the upgrade after a failed package step. A lock
+// timeout gets its own reason, and a message that starts with "package lock
+// timeout:" and names the step and the lock. Every other failure keeps the
+// message "<step> failed: <error> (<output>)" and sends no reason.
+func failUpgradePackageStep(progress *ProgressTagger, prev, tag, step string, err error, out string) *pb.FromNodeAgent {
+	var lockErr *commons.PackageLockTimeoutError
+	if !errors.As(err, &lockErr) {
+		return failUpgrade(progress, prev, tag, "%s failed: %v (%s)", step, err, tailOutput(out, 500))
+	}
+	msg := fmt.Sprintf("%v; %s could not take the lock (%s)", lockErr, step, tailOutput(out, 500))
+	sendUpgradeLog(progress, msg, 3)
+	return encodeUpgradeResponse(upgradeNodeK8sResponse{
+		Success:         false,
+		Message:         msg,
+		PreviousVersion: prev,
+		Reason:          upgradeReasonPackageLockTimeout,
+	}, tag)
+}
+
+// appendUpgradeFailureNote adds note to the message of a failed upgrade reply.
+// A success reply, or one it cannot read, is returned as it is.
+func appendUpgradeFailureNote(resp *pb.FromNodeAgent, note string) *pb.FromNodeAgent {
+	if resp == nil {
+		return resp
+	}
+	data, err := base64.StdEncoding.DecodeString(resp.JsonB64)
+	if err != nil {
+		return resp
+	}
+	var body upgradeNodeK8sResponse
+	if err := json.Unmarshal(data, &body); err != nil || body.Success {
+		return resp
+	}
+	body.Message += "; " + note
+	return encodeUpgradeResponse(body, resp.Tag)
 }
 
 func getCurrentKubeletVersion() string {

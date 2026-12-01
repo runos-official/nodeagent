@@ -7,6 +7,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The release pipeline extracts the section matching the pushed tag (`## vX.Y.Z`)
 as the GitHub release notes, so every released version needs a section here.
 
+## Unreleased
+
+### Changed
+
+- The Kubernetes node upgrade (`UPGRADE_NODE_K8S`) and `runos maintenance packages` wait for the package lock. Before, an unattended security install that held the lock made them fail at once. Each command that takes a package lock (`apt-get update`, `apt-get install`, `apt-mark hold` and `unhold`) now waits while another process holds one of `/var/lib/dpkg/lock-frontend`, `/var/lib/dpkg/lock`, `/var/lib/apt/lists/lock` or `/var/cache/apt/archives/lock`, and runs again after a lock refusal, for at most 600 seconds per command. The agent asks fcntl whether a lock is held and takes no lock itself. The upgrade writes the log line `Waiting for the package lock (<lock>): <time> so far, at most 10m0s` when the wait starts and each 30 seconds; the maintenance command writes the same line to standard error. Past the ceiling the upgrade fails with the new optional reply field `reason: "package_lock_timeout"` and a message that starts with `package lock timeout:` and names the lock and the step. The maintenance command reports the new result reason `lock-timeout`, the status `failed` and a non-zero exit code. Every other failure is reported as before, and a reply with no lock timeout carries no `reason`. One upgrade runs up to ten package commands, and each can wait up to the ceiling, so the caller's job timeout must allow for more than one wait.
+- Every `apt-get` call of the upgrade and of the maintenance command runs with `-o DPkg::Lock::Timeout=600`, `DEBIAN_FRONTEND=noninteractive` and `NEEDRESTART_MODE=l`. With the list mode, needrestart names the services to restart and restarts none: the upgrade restarts kubelet itself, and a package's own maintainer script restarts its own service.
+
+### Fixed
+
+- A Kubernetes node upgrade that fails after it released the hold on kubeadm, kubelet or kubectl now holds all three again. Before, a failed kubeadm install, or a failed kubelet and kubectl install, returned before the hold, and left the package open to a plain `apt-get upgrade`. A hold that fails on the way out adds `kubeadm, kubelet and kubectl may be unheld` to the failure message.
+
 ## v1.9.1
 
 ### Fixed

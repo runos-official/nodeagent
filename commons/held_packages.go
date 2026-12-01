@@ -122,10 +122,13 @@ func namesWhere(keep func(RunosPackage) bool) []string {
 // `apt-mark <action> <pkg>` for each package that is installed, and skips the
 // ones that are not (apt-mark hold on an absent package would leave a stale
 // selection; unhold on an unknown name fails). action is "hold" or "unhold". The
-// command exits non-zero when apt-mark fails for an installed package. The
-// package names are constants of this package, never request values.
+// command stops at the first apt-mark failure and exits with apt-mark's own
+// code: apt exits 100 on a lock refusal, and the package lock wait reads exit
+// 100 under a held lock as a lock wait, also when the refusal text is
+// translated. The package names are constants of this package, never request
+// values.
 func AptMarkInstalledCommand(action string, pkgs []string) string {
 	return "for p in " + strings.Join(pkgs, " ") + "; do " +
 		`if [ "$(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null)" = installed ]; then ` +
-		"apt-mark " + action + ` "$p" || exit 1; fi; done`
+		"apt-mark " + action + ` "$p" || exit; fi; done`
 }

@@ -210,17 +210,17 @@ func TestUpgradeNodeK8sRunsTheExpectedCommandsForAValidRequest(t *testing.T) {
 		"argv: curl [-fsSL] [https://pkgs.k8s.io/core:/stable:/v1.35/deb/Release.key] [-o] [/tmp/kubernetes-release.key]",
 		"argv: gpg [--batch] [--yes] [--dearmor] [-o] [/etc/apt/keyrings/kubernetes-apt-keyring.gpg] [/tmp/kubernetes-release.key]",
 		"write: /etc/apt/sources.list.d/kubernetes.list",
-		"sh: apt-get update",
+		"sh: " + commons.AptGetShell("update"),
 		"sh: " + commons.AptMarkInstalledCommand("unhold", commons.UpgradeMovedPackages),
 		"sh: apt-mark unhold kubeadm",
-		"sh: apt-get install -y 'kubeadm=1.35.9-*'",
+		"sh: " + commons.AptGetShell("install -y 'kubeadm=1.35.9-*'"),
 		"sh: apt-mark hold kubeadm",
 		"argv: kubeadm [upgrade] [apply] [v1.35.9] [--yes]",
 		"sh: apt-mark unhold kubelet kubectl",
-		"sh: apt-get install -y 'kubelet=1.35.9-*' 'kubectl=1.35.9-*'",
+		"sh: " + commons.AptGetShell("install -y 'kubelet=1.35.9-*' 'kubectl=1.35.9-*'"),
 		"sh: apt-mark hold kubelet kubectl",
 		"sh: dpkg-query -W -f='${Version}' containerd",
-		"sh: apt-get install -y 'containerd=2.2.2-*'",
+		"sh: " + commons.AptGetShell("install -y 'containerd=2.2.2-*'"),
 		"sh: " + commons.AptMarkInstalledCommand("hold", commons.UpgradeMovedPackages),
 		"sh: helm version --short --client",
 		"sh: curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | DESIRED_VERSION='v3.22.1' bash",
@@ -320,10 +320,10 @@ func TestUpgradeNodeK8sReleasesAndRestoresTheRuntimeHolds(t *testing.T) {
 	firstInstall := -1
 	containerdInstall := -1
 	for i, c := range rec.commands {
-		if strings.HasPrefix(c, "sh: apt-get install") && firstInstall < 0 {
+		if strings.HasPrefix(c, "sh: "+commons.AptGetShell("install")) && firstInstall < 0 {
 			firstInstall = i
 		}
-		if strings.HasPrefix(c, "sh: apt-get install -y 'containerd=") {
+		if strings.HasPrefix(c, "sh: "+commons.AptGetShell("install -y 'containerd=")) {
 			containerdInstall = i
 		}
 	}
@@ -350,7 +350,7 @@ func TestUpgradeNodeK8sHoldsAgainWhenContainerdIsAlreadyAtTarget(t *testing.T) {
 	}
 	hold := "sh: " + commons.AptMarkInstalledCommand("hold", commons.UpgradeMovedPackages)
 	for _, c := range rec.commands {
-		if strings.HasPrefix(c, "sh: apt-get install -y 'containerd=") {
+		if strings.HasPrefix(c, "sh: "+commons.AptGetShell("install -y 'containerd=")) {
 			t.Fatalf("containerd must not be installed when already at target: %q", rec.commands)
 		}
 	}
@@ -371,7 +371,7 @@ func TestUpgradeNodeK8sRestoresTheHoldWhenTheUpgradeFails(t *testing.T) {
 	rec.install(t)
 	record := upgradeRunShell
 	upgradeRunShell = func(c string) (string, error) {
-		if strings.Contains(c, "apt-get install -y 'kubeadm=") {
+		if strings.Contains(c, commons.AptGetShell("install -y 'kubeadm=")) {
 			rec.commands = append(rec.commands, "sh: "+c)
 			return "E: unable to locate package", errFakeApt
 		}
@@ -405,7 +405,7 @@ func TestUpgradeNodeK8sStopsWhenTheHoldCannotBeReleased(t *testing.T) {
 		t.Fatal("expected the upgrade to fail")
 	}
 	for _, c := range rec.commands {
-		if strings.HasPrefix(c, "sh: apt-get install") {
+		if strings.HasPrefix(c, "sh: "+commons.AptGetShell("install")) {
 			t.Fatalf("nothing may be installed after a failed unhold: %q", rec.commands)
 		}
 	}
@@ -465,7 +465,7 @@ func TestUpgradeNodeK8sHoldsContainerdAgainWhenALaterUnholdFails(t *testing.T) {
 		t.Fatal("expected the upgrade to fail")
 	}
 	for _, c := range rec.commands {
-		if strings.HasPrefix(c, "sh: apt-get install") {
+		if strings.HasPrefix(c, "sh: "+commons.AptGetShell("install")) {
 			t.Fatalf("nothing may be installed after a failed unhold: %q", rec.commands)
 		}
 	}

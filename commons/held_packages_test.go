@@ -1,6 +1,7 @@
 package commons
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -73,6 +74,18 @@ func TestAptMarkInstalledCommandFailsWhenAptMarkFails(t *testing.T) {
 	path, _ := fakeAptTools(t, UpgradeMovedPackages, []string{"cri-tools"})
 	if err := runFakeShell(t, path, AptMarkInstalledCommand("hold", UpgradeMovedPackages)); err == nil {
 		t.Fatal("expected a non-zero exit when apt-mark fails for an installed package")
+	}
+}
+
+// The loop exits with apt-mark's own code. apt exits 100 on a lock refusal,
+// and the package lock wait reads exit 100 with a held lock as a lock wait, so
+// a translated refusal text is still recognised.
+func TestAptMarkInstalledCommandKeepsAptMarksExitCode(t *testing.T) {
+	path, _ := fakeAptTools(t, UpgradeMovedPackages, []string{"cri-tools"})
+	err := runFakeShell(t, path, AptMarkInstalledCommand("hold", UpgradeMovedPackages))
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 100 {
+		t.Fatalf("err = %v, want exit status 100 from apt-mark", err)
 	}
 }
 

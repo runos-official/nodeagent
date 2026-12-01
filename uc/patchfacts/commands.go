@@ -153,16 +153,9 @@ const (
 	pathUpdateSuccessStamp = "/var/lib/apt/periodic/update-success-stamp"
 )
 
-// lockPaths are the package manager locks the collector probes before it
-// refreshes the metadata. apt and dpkg both take these with fcntl record
-// locks, so the probe asks fcntl and not flock: the two lock kinds do not see
-// each other on Linux.
-var lockPaths = []string{
-	"/var/lib/dpkg/lock-frontend",
-	"/var/lib/dpkg/lock",
-	"/var/lib/apt/lists/lock",
-	"/var/cache/apt/archives/lock",
-}
+// The package manager locks the collector probes before it refreshes the
+// metadata are commons.PackageLockPaths, the list the controlled package
+// commands wait on (lock.go).
 
 // lookupCommand returns the table row with this key.
 func lookupCommand(key string) (command, error) {
