@@ -282,6 +282,43 @@ back and expects the state `runos_managed`.
 removes the RunOS files only after it has read back that all five units are
 masked.
 
+**During a node install.** The agent refuses "on" while the node install is
+not complete. An "on" in the middle of an install would unmask the units, and
+an automatic run would then take the package lock from the install. The agent
+knows these facts about the node:
+
+| Fact | How the agent knows it | It ends when |
+|---|---|---|
+| An install process runs now | `runos install`, `runos install wireguard` or `runos install k8s` holds a file lock on `/run/runos/node-install.lock` | The process ends or dies. A reboot ends it too. |
+| The last install did not complete | The file `/var/lib/runos/node-install-incomplete.json` exists. `runos install` and `runos install k8s` write it before their first command | A later `runos install` or `runos install k8s` succeeds. A failed install, a killed install and a reboot keep it. `runos uninstall` removes it. |
+| The node has no Kubernetes install | Neither `/etc/kubernetes/kubelet.conf` nor `/etc/kubernetes/admin.conf` exists | A Kubernetes install writes one of the files. |
+
+`runos install wireguard` writes no incomplete file: it neither completes an
+earlier install nor makes a completed node incomplete.
+
+While a fact is true, the instruction, `runos maintenance auto-security on`
+and the check at agent start change nothing. The result is `failed` with the
+reason code `node_install_incomplete`, and the sentence names the next step:
+
+| Condition | Reason | Next step |
+|---|---|---|
+| An install runs | `node_install_incomplete: a node install runs on this node now; nothing changed. Wait for the install to end; RunOS then sends the setting again.` | Wait for the install to end. |
+| The last install did not complete | `node_install_incomplete: the last node install on this node did not complete; nothing changed. Run "sudo runos install" again.` | Run `sudo runos install` again. |
+| No Kubernetes install | `node_install_incomplete: this node has no Kubernetes install yet; nothing changed. Run "sudo runos install" (or "sudo runos install k8s" after the WireGuard phase).` | Run `sudo runos install`, or `sudo runos install k8s` after the WireGuard phase. |
+
+When the agent cannot read a fact, "on" changes nothing and answers
+`state_unreadable`. "Off" and `runos uninstall` do not read these facts. A
+node that an earlier agent installed has a Kubernetes file and no incomplete
+file, so "on" applies there.
+
+An install that starts while an "on" or an "off" runs waits for it to end
+before the first install command, for at most 150 seconds. After that the
+install fails before its first command and says to run it again. Only one
+install runs at a time: a second one fails before its first command.
+
+While an install process runs, the agent sends no patch facts report. It sends
+one when the process ends, after a success or a failure.
+
 **Neither direction** changes a file that Ubuntu owns. **Neither direction
 changes anything while an automatic install runs** in
 `apt-daily-upgrade.service`; the agent answers `install_running`, and RunOS
@@ -303,14 +340,15 @@ held the lock for more than 30 seconds), `unattended_upgrades_not_installed`,
 `unmarked_file_at_runos_path` (a file at a RunOS path has no ownership line;
 RunOS never replaces it), `state_unknown`, `state_unreadable`, `write_failed`,
 `effective_config_mismatch`, `unit_change_failed`, `mask_failed`,
-`readback_mismatch` and `install_running` (an automatic install runs; nothing
-changed).
+`readback_mismatch`, `install_running` (an automatic install runs; nothing
+changed) and `node_install_incomplete` ("on" only, see "During a node
+install"; nothing changed).
 
 **GPU status.** At each start, on a node with the policy on, the agent probes
 the PCI devices again. When the kernel exclusion that follows from the probe
 and the stored forced value differs from the file, the agent writes the policy
-again. When an install runs at that moment, the agent tries again each minute,
-for at most six hours.
+again. When an automatic install runs at that moment, or the node install is
+not complete, the agent tries again each minute, for at most six hours.
 
 **Restarted services.** needrestart still restarts other services after a
 library update, for example systemd-resolved and systemd-networkd. A patched

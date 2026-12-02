@@ -111,3 +111,24 @@ func TestSleepCtxEndsWithTheAgent(t *testing.T) {
 		t.Error("sleepCtx did not report a full wait")
 	}
 }
+
+// A start check that the node install refuses changed nothing, so it runs
+// again until the install is complete.
+func TestAutoSecurityStartCheckWaitsForTheNodeInstall(t *testing.T) {
+	replies := []autosecurity.Reply{
+		{Result: autosecurity.ResultFailed, Reason: autosecurity.ReasonNodeInstallIncomplete + ": x"},
+		{Result: autosecurity.ResultApplied},
+	}
+	runs, marks := 0, 0
+	runAutoSecurityStartCheck(context.Background(),
+		func(context.Context) (bool, autosecurity.Reply) {
+			r := replies[runs]
+			runs++
+			return r.Result == autosecurity.ResultApplied, r
+		},
+		func() { marks++ },
+		func(context.Context, time.Duration) bool { return true })
+	if runs != 2 || marks != 1 {
+		t.Errorf("runs=%d marks=%d, want 2 and 1", runs, marks)
+	}
+}

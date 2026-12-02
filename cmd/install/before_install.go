@@ -4,7 +4,6 @@ import (
 	"github.com/runos-official/nodeagent/roslog"
 	"github.com/runos-official/nodeagent/uc/patchfacts"
 	"github.com/runos-official/nodeagent/version"
-	"github.com/spf13/cobra"
 )
 
 // recordBeforeInstall records the automatic update state of the node before
@@ -18,11 +17,12 @@ var logBeforeInstallFailure = func(err error) {
 	roslog.InstallWarning("Could not record the automatic update state before the install; the install continues")
 }
 
-// recordStateBeforeInstall is the PreRun of every install entry point. Cobra
-// runs it before RunE, so it runs before the entry point fetches a command list
-// from Nodeward, and so before the first list masks the automatic update units.
-// A failure never fails the install.
-func recordStateBeforeInstall(cmd *cobra.Command, args []string) {
+// recordStateBeforeInstall runs in every install entry point, before the entry
+// point fetches a command list from Nodeward, and so before the first list
+// masks the automatic update units. It runs after the install waited for an
+// automatic security change in flight, so it never reads a passing state. A
+// failure never fails the install.
+func recordStateBeforeInstall() {
 	outcome, err := recordBeforeInstall(version.Version)
 	if err != nil {
 		logBeforeInstallFailure(err)

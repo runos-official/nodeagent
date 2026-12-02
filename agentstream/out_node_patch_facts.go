@@ -14,6 +14,7 @@ import (
 	"github.com/runos-official/nodeagent/commons"
 	"github.com/runos-official/nodeagent/l2sec"
 	"github.com/runos-official/nodeagent/roslog"
+	"github.com/runos-official/nodeagent/uc/installstate"
 	"github.com/runos-official/nodeagent/uc/patchfacts"
 	"golang.org/x/sys/unix"
 )
@@ -29,6 +30,7 @@ const (
 	nodePatchFactsReplyTimeout = 10 * time.Second
 	patchFactsInstallMarker    = "/run/runos/node-patch-facts.pending"
 	patchFactsMarkerPoll       = time.Second
+	patchFactsInstallPoll      = time.Second
 )
 
 type nodePatchFactsReply struct {
@@ -146,6 +148,22 @@ type patchFactsReporter struct {
 	wake      chan struct{}
 	backoff   *commons.Backoff
 
+	// installRunning reports whether a node install process runs now; nil
+	// means never. While one runs, the reporter collects and sends nothing: a
+	// record taken in the middle of an install invites an instruction in the
+	// middle of an install (finding 439). watchInstall sends the report when
+	// the process ends.
+	installRunning func() (bool, error)
+
+	// hold keeps what an install held back.
+	hold struct {
+		sync.Mutex
+		pending bool
+		// slow is true when a held report asked for the slow pass.
+		slow      bool
+		lastError string
+	}
+
 	// background guards the one collection that triggerInBackground may run.
 	background struct {
 		sync.Mutex
@@ -169,10 +187,81 @@ func newPatchFactsReporter(
 	}
 }
 
+// installRuns reports whether a node install process runs now. A fact that
+// cannot be read counts as no install, and is logged once for each distinct
+// error: the apply gate already refuses "on" with state_unreadable, and a node
+// that never reports is worse than a report.
+func (r *patchFactsReporter) installRuns() bool {
+	if r.installRunning == nil {
+		return false
+	}
+	running, err := r.installRunning()
+	r.hold.Lock()
+	defer r.hold.Unlock()
+	if err != nil {
+		if err.Error() != r.hold.lastError {
+			roslog.W("Cannot read whether a node install runs; the node patch facts reports go on", err)
+			r.hold.lastError = err.Error()
+		}
+		return false
+	}
+	r.hold.lastError = ""
+	return running
+}
+
+// keep remembers a report that an install held back.
+func (r *patchFactsReporter) keep(opts patchfacts.Options) {
+	r.hold.Lock()
+	defer r.hold.Unlock()
+	r.hold.pending = true
+	r.hold.slow = r.hold.slow || opts.SlowPass
+}
+
+// takeKept returns the held report, if any, and forgets it.
+func (r *patchFactsReporter) takeKept() (patchfacts.Options, bool) {
+	r.hold.Lock()
+	defer r.hold.Unlock()
+	opts, pending := patchfacts.Options{SlowPass: r.hold.slow}, r.hold.pending
+	r.hold.pending, r.hold.slow = false, false
+	return opts, pending
+}
+
+// watchInstall reads the install fact on each tick and sends one report after
+// each install process ends, after a success, a failure or a kill. It also
+// sends the report that an install held back, so no trigger is lost.
+func (r *patchFactsReporter) watchInstall(ctx context.Context, ticks <-chan time.Time) {
+	ran := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks:
+		}
+		if r.installRuns() {
+			ran = true
+			continue
+		}
+		opts, held := r.takeKept()
+		if !held && !ran {
+			continue
+		}
+		ran = false
+		if err := r.trigger(opts); err != nil {
+			roslog.E("Could not collect node patch facts after a node install", err)
+			r.keep(opts)
+		}
+	}
+}
+
 // trigger collects a fresh record and replaces the one pending record. The
 // collection runs before the wake signal, so the retry loop never sends an old
-// record after a newer collection has completed.
+// record after a newer collection has completed. While a node install runs it
+// collects nothing, keeps the request and returns nil.
 func (r *patchFactsReporter) trigger(opts patchfacts.Options) error {
+	if r.installRuns() {
+		r.keep(opts)
+		return nil
+	}
 	rec, err := r.collector.Collect(opts)
 	if err != nil {
 		return err
@@ -233,6 +322,14 @@ func (r *patchFactsReporter) run(ctx context.Context) {
 			rec, generation, ok := r.mailbox.peek()
 			if !ok {
 				break
+			}
+			// A record that was collected before an install started is not
+			// sent during the install, also not as a retry.
+			if r.installRuns() {
+				r.backoff.Reset()
+				r.mailbox.remove(generation)
+				r.keep(patchfacts.Options{})
+				continue
 			}
 			result := r.send(ctx, rec)
 			switch result.kind {
@@ -353,9 +450,9 @@ func RequestNodePatchFactsReport() {
 	reporter.triggerInBackground(patchfacts.Options{})
 }
 
-// StartNodePatchFactsReporter starts the reporter, the random first pass, and
-// the fifteen minute schedule. The returned channel closes with the context.
-func StartNodePatchFactsReporter(ctx context.Context) chan struct{} {
+// newNodePatchFactsReporter returns the reporter of the node the agent runs
+// on.
+func newNodePatchFactsReporter() *patchFactsReporter {
 	reporter := newPatchFactsReporter(
 		patchfacts.New(),
 		func(ctx context.Context, rec patchfacts.Record) patchFactsSendResult {
@@ -365,6 +462,21 @@ func StartNodePatchFactsReporter(ctx context.Context) chan struct{} {
 		},
 		time.After,
 	)
+	reporter.installRunning = installstate.System().Running
+	return reporter
+}
+
+// StartNodePatchFactsReporter starts the reporter, the install watcher, the
+// random first pass, and the fifteen minute schedule. The returned channel
+// closes with the context.
+func StartNodePatchFactsReporter(ctx context.Context) chan struct{} {
+	offset := time.Duration(rand.Int64N(int64(NodePatchFactsInterval)))
+	return startPatchFactsReporter(ctx, newNodePatchFactsReporter(), offset, patchFactsInstallMarker, 0)
+}
+
+// startPatchFactsReporter runs reporter until ctx ends, with the first
+// scheduled pass after firstAfter.
+func startPatchFactsReporter(ctx context.Context, reporter *patchFactsReporter, firstAfter time.Duration, marker string, ownerUID uint32) chan struct{} {
 	done := make(chan struct{})
 	setActivePatchFactsReporter(reporter)
 
@@ -372,22 +484,30 @@ func StartNodePatchFactsReporter(ctx context.Context) chan struct{} {
 		defer close(done)
 		defer clearActivePatchFactsReporter(reporter)
 
-		reportDone := make(chan struct{})
+		// The send loop and the install watcher run from the start, also
+		// before the first scheduled pass.
+		var workers sync.WaitGroup
+		workers.Add(2)
 		go func() {
-			defer close(reportDone)
+			defer workers.Done()
 			reporter.run(ctx)
 		}()
+		go func() {
+			defer workers.Done()
+			ticker := time.NewTicker(patchFactsInstallPoll)
+			defer ticker.Stop()
+			reporter.watchInstall(ctx, ticker.C)
+		}()
 
-		if err := consumePatchFactsInstallTriggers(patchFactsInstallMarker, 0, reporter); err != nil {
+		if err := consumePatchFactsInstallTriggers(marker, ownerUID, reporter); err != nil {
 			roslog.E("Could not consume the node patch facts install trigger", err)
 		}
 
-		offset := time.Duration(rand.Int64N(int64(NodePatchFactsInterval)))
-		firstTimer := time.NewTimer(offset)
+		firstTimer := time.NewTimer(firstAfter)
 		defer firstTimer.Stop()
 		select {
 		case <-ctx.Done():
-			<-reportDone
+			workers.Wait()
 			return
 		case <-firstTimer.C:
 			if err := reporter.trigger(patchfacts.Options{SlowPass: true}); err != nil {
@@ -401,8 +521,8 @@ func StartNodePatchFactsReporter(ctx context.Context) chan struct{} {
 		defer ticker.Stop()
 		markerTicker := time.NewTicker(patchFactsMarkerPoll)
 		defer markerTicker.Stop()
-		runPatchFactsDaemonSchedule(ctx, reporter, ticker.C, markerTicker.C, patchFactsInstallMarker, 0)
-		<-reportDone
+		runPatchFactsDaemonSchedule(ctx, reporter, ticker.C, markerTicker.C, marker, ownerUID)
+		workers.Wait()
 	}()
 
 	return done

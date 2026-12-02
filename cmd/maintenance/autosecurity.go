@@ -51,6 +51,9 @@ no mail, RunOS-pinned packages excluded), checks the merged apt configuration,
 and then unmasks the automatic package units. "off" masks the units and then
 removes the RunOS files. Neither changes a file that Ubuntu owns.
 
+"on" is refused while a node install runs, after a node install that did not
+complete, and on a node with no Kubernetes install yet. "off" is not.
+
 The cluster setting in RunOS is the authority: RunOS sends its own value again
 when this node differs from it.`,
 	}
@@ -116,12 +119,16 @@ func errNeedsRoot(cmd *cobra.Command) error {
 // runAutoSecurityChange applies one request, prints the K2 reply, and asks the
 // running agent for a patch facts report. The marker is written after every
 // on and off, also after a failure, because a failure part way can still have
-// changed the node. The exit code is non-zero unless the result is applied.
+// changed the node. The one exception is a node_install_incomplete refusal: it
+// changed nothing, and the daemon reports when the install ends. The exit code
+// is non-zero unless the result is applied.
 func runAutoSecurityChange(cmd *cobra.Command, d autoSecurityDeps, node autoSecurityNode, req autosecurity.Request, jsonOut bool) error {
 	ctx, cancel := context.WithTimeout(cmd.Context(), autoSecurityCommandBound)
 	defer cancel()
 	reply := node.Apply(ctx, req)
-	d.markReport()
+	if !reply.NodeInstallIncomplete() {
+		d.markReport()
+	}
 
 	if jsonOut {
 		if err := json.NewEncoder(cmd.OutOrStdout()).Encode(reply); err != nil {
