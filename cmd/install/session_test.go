@@ -413,3 +413,68 @@ func TestTheInstallUsesTheNodePaths(t *testing.T) {
 		t.Errorf("the wait bound %s is shorter than the longest apply", applyWaitBound)
 	}
 }
+
+// An install that cannot remove the incomplete fact fails, names the next
+// step, and records no completion. The node keeps the refusal.
+func TestAnInstallThatCannotRecordItsCompletionFails(t *testing.T) {
+	for _, cmd := range []*cobra.Command{RootCmd, k8sCmd} {
+		t.Run(cmd.CommandPath(), func(t *testing.T) {
+			s := newStubInstall(t)
+			var ran []string
+			installVpn = func(before func() error) error { return before() }
+			forceVpnSync = func() error { return nil }
+			installK8s = func(before func() error) error {
+				if err := before(); err != nil {
+					return err
+				}
+				// A folder that is not empty, which the removal cannot take away.
+				if err := os.Remove(s.store.IncompletePath); err != nil {
+					return err
+				}
+				return os.MkdirAll(filepath.Join(s.store.IncompletePath, "x"), 0o755)
+			}
+			recordCompletion = func() error { ran = append(ran, "completion"); return nil }
+			markPatchFacts = func() { ran = append(ran, "mark") }
+			recordBeforeInstall = func(string) (patchfacts.BeforeInstallOutcome, error) {
+				return patchfacts.BeforeInstallRecorded, nil
+			}
+			err := s.run(cmd)
+			if err == nil || !strings.Contains(err.Error(), "Record the completed install") {
+				t.Fatalf("err = %v, want a failure to record the completion", err)
+			}
+			if !slices.Equal(ran, []string{"mark"}) {
+				t.Errorf("after the failure: %v, want the report trigger and no completion record", ran)
+			}
+			if running, err := s.store.Running(); err != nil || running {
+				t.Errorf("running = %t, %v after the command", running, err)
+			}
+			if _, err := s.store.Read(); err == nil {
+				t.Error("the fact reads clean, so an on would apply")
+			}
+		})
+	}
+}
+
+// An apply lock that cannot be opened fails the install before its first
+// command and names the next step.
+func TestAnUnusableApplyLockFailsTheInstall(t *testing.T) {
+	s := newStubInstall(t)
+	blocker := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	applyLockPath = filepath.Join(blocker, "auto-security.lock")
+	err := s.run(RootCmd)
+	if err == nil {
+		t.Fatal("the install exited 0")
+	}
+	for _, w := range []string{"cannot take the automatic security lock", "sudo runos install"} {
+		if !strings.Contains(err.Error(), w) {
+			t.Errorf("error %q lacks %q", err, w)
+		}
+	}
+	if len(s.events) != 0 {
+		t.Errorf("the install did something: %v", s.events)
+	}
+	s.wantState(installstate.State{})
+}
