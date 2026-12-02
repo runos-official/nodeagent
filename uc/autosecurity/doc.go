@@ -10,6 +10,9 @@
 // direction changes a file that Ubuntu owns, stops a running install, or
 // touches a node whose automatic updates somebody enabled outside RunOS.
 //
+// "On" is also refused while the node install is not complete (uc/installstate,
+// and a node with no Kubernetes install). "Off" is not.
+//
 // The instruction handler, the local command `runos maintenance
 // auto-security`, the agent start check and `runos uninstall` all call this
 // package and share one file lock.

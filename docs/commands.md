@@ -121,6 +121,8 @@ sudo runos install
 
 **Duration:** Installation typically takes 5-15 minutes depending on network speed.
 
+**While it runs:** The node refuses to turn automatic security updates on, and a second install is refused. After an install that did not complete, the node keeps refusing until `runos install` or `runos install k8s` succeeds. See "During a node install" in `docs/maintenance.md`.
+
 **Prerequisites:** Node must be registered first.
 
 ---
@@ -650,7 +652,7 @@ runos maintenance auto-security status [--json]
 
 **Result:** `on` and `off` print the result (`applied`, `refused_set_outside_runos` or `failed`), the state that the node reads after the change, and for `failed` a reason. The exit code is non-zero unless the result is `applied`. After `on` or `off`, the command asks the running agent to send a patch facts report.
 
-**Refusals:** A node whose automatic updates somebody turned on outside RunOS is refused, and nothing on it changes. A file at a RunOS policy path that has no RunOS ownership line is never replaced or removed. `docs/maintenance.md` lists the reason codes.
+**Refusals:** `on` is refused with `node_install_incomplete` while a node install runs, after a node install that did not complete, and on a node with no Kubernetes install. A node whose automatic updates somebody turned on outside RunOS is refused, and nothing on it changes. A file at a RunOS policy path that has no RunOS ownership line is never replaced or removed. `docs/maintenance.md` lists the reason codes.
 
 The cluster setting in RunOS is the authority. When this node differs from the
 setting, RunOS sends its own value again.

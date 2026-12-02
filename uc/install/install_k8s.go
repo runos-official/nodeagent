@@ -95,8 +95,9 @@ var reportInstallError = func() {
 }
 
 // K8s installs Kubernetes on this node by fetching and running the install
-// command list from Nodeward.
-func K8s() error {
+// command list from Nodeward. beforeCommands runs after the fetch and before
+// the first command.
+func K8s(beforeCommands func() error) error {
 	c, _, backendCancel, conn, err := backend.NodewardL2Sec()
 	if err != nil {
 		return err
@@ -119,20 +120,17 @@ func K8s() error {
 
 	request := newGetInstallCommandsRequest(fileListEncoded)
 
-	res, err := fetchInstallCommands(func() (*pb.InstallCommandList, error) {
-		// One deadline per call: a wait can outlive any single deadline by design. 90 s, not 30:
-		// the FIRST call after a wait ends is the expensive one, because nodeward then fetches the
-		// join command from the just-ready control plane, and a 30 s deadline there failed the
-		// install on the happy path the wait exists to serve (review defect 8).
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-		defer cancel()
-		return c.GetInstallCommands(ctx, request)
-	}, newFetchRetryBackoff(), time.Sleep)
-	if err != nil {
-		return err
-	}
-
-	return commons.ProcessInstallCommandsStatusAware(res)
+	return runFetched(func() (*pb.InstallCommandList, error) {
+		return fetchInstallCommands(func() (*pb.InstallCommandList, error) {
+			// One deadline per call: a wait can outlive any single deadline by design. 90 s, not 30:
+			// the FIRST call after a wait ends is the expensive one, because nodeward then fetches the
+			// join command from the just-ready control plane, and a 30 s deadline there failed the
+			// install on the happy path the wait exists to serve (review defect 8).
+			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			defer cancel()
+			return c.GetInstallCommands(ctx, request)
+		}, newFetchRetryBackoff(), time.Sleep)
+	}, beforeCommands, commons.ProcessInstallCommandsStatusAware)
 }
 
 // newGetInstallCommandsRequest builds the install-commands request.

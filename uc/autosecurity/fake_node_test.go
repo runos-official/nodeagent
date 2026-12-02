@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/runos-official/nodeagent/uc/installstate"
 )
 
 // stockAptConf is the apt configuration that a stock Ubuntu 24.04 node carries
@@ -62,6 +64,12 @@ type fakeNode struct {
 	lstatErr   map[string]error
 	// unitStateAfterEnable overrides the unit file state that enable sets.
 	unitStateAfterEnable string
+	// install and installErr are what the read of the node install facts
+	// answers.
+	install    installstate.State
+	installErr error
+	// onLock runs when the apply lock is taken.
+	onLock func()
 	// after runs a hook after the command whose recorded call text is the
 	// key, to model a unit that starts on its own.
 	after map[string]func()
@@ -70,12 +78,13 @@ type fakeNode struct {
 }
 
 // newMaskedNode is a RunOS node as node install leaves it: the stock Ubuntu
-// files, and the five units masked.
+// files, the kubelet kubeconfig of the join, and the five units masked.
 func newMaskedNode(t *testing.T) *fakeNode {
 	f := &fakeNode{t: t, files: map[string][]byte{}, symlinks: map[string]bool{}, gpu: "absent", fail: map[string]error{}, failWrite: map[string]error{}, failRemove: map[string]error{}}
 	for p, c := range stockAptConf {
 		f.files[p] = []byte(c)
 	}
+	f.files[kubeletKubeconfig] = []byte("apiVersion: v1\n")
 	f.units = map[string]*fakeUnit{
 		"apt-daily.timer":             {preset: "enabled"},
 		"apt-daily.service":           {preset: "static"},
@@ -141,8 +150,12 @@ func (f *fakeNode) node() *Node {
 				return nil, ErrBusy
 			}
 			f.calls = append(f.calls, "lock")
+			if f.onLock != nil {
+				f.onLock()
+			}
 			return func() { f.calls = append(f.calls, "unlock") }, nil
 		},
+		InstallState:   func() (installstate.State, error) { return f.install, f.installErr },
 		CommandTimeout: time.Second,
 	}
 }

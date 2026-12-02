@@ -10,11 +10,12 @@ import (
 )
 
 // The retry of the start check (finding 2172). A check that meets a running
-// automatic install, or a held apply lock, changes nothing, and no other path
-// repairs the kernel exclusion of a node that stays runos_managed. So the
-// check runs again each minute. An automatic install takes about ten minutes
-// (docs/measurements), so six hours is far above any real run; the bound
-// keeps a stuck unit from holding a goroutine for the life of the agent.
+// automatic install, a held apply lock or a node install that is not complete
+// changes nothing, and no other path repairs the kernel exclusion of a node
+// that stays runos_managed. So the check runs again each minute. An automatic
+// install takes about ten minutes (docs/measurements), so six hours is far
+// above any real run; the bound keeps a stuck unit or a failed node install
+// from holding a goroutine for the life of the agent.
 const (
 	autoSecurityStartRetry    = time.Minute
 	autoSecurityStartAttempts = 360

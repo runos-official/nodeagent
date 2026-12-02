@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/runos-official/nodeagent/uc/installstate"
 	"github.com/runos-official/nodeagent/uc/patchfacts"
 )
 
@@ -38,6 +39,14 @@ const (
 	ReasonMaskFailed              = "mask_failed"
 	ReasonReadbackMismatch        = "readback_mismatch"
 	ReasonInstallRunning          = "install_running"
+	ReasonNodeInstallIncomplete   = "node_install_incomplete"
+)
+
+// The kubeconfig files of a Kubernetes install: a worker has the first, a
+// control plane has both.
+const (
+	kubeletKubeconfig = "/etc/kubernetes/kubelet.conf"
+	adminKubeconfig   = "/etc/kubernetes/admin.conf"
 )
 
 // Request is the payload of contract K2.
@@ -118,6 +127,9 @@ type Node struct {
 	ProbeGPU func() string
 	// Lock takes the apply lock and returns its release.
 	Lock func(ctx context.Context) (func(), error)
+	// InstallState reads the two node install facts: an install process runs,
+	// and the last install that changed the node did not complete.
+	InstallState func() (installstate.State, error)
 	// CommandTimeout bounds one command; zero means the package default.
 	CommandTimeout time.Duration
 }
@@ -125,15 +137,16 @@ type Node struct {
 // SystemNode returns the Node of the machine the agent runs on.
 func SystemNode() *Node {
 	return &Node{
-		Run:       runCommand,
-		ReadFile:  os.ReadFile,
-		ReadDir:   os.ReadDir,
-		Lstat:     os.Lstat,
-		WriteFile: writeFileAtomic,
-		Remove:    os.Remove,
-		MkdirAll:  func(p string) error { return os.MkdirAll(p, 0o755) },
-		LookPath:  exec.LookPath,
-		Lock:      NewFileLock(LockPath, LockBound),
+		Run:          runCommand,
+		ReadFile:     os.ReadFile,
+		ReadDir:      os.ReadDir,
+		Lstat:        os.Lstat,
+		WriteFile:    writeFileAtomic,
+		Remove:       os.Remove,
+		MkdirAll:     func(p string) error { return os.MkdirAll(p, 0o755) },
+		LookPath:     exec.LookPath,
+		Lock:         NewFileLock(LockPath, LockBound),
+		InstallState: installstate.Read,
 	}
 }
 
@@ -234,6 +247,43 @@ func failed(code, format string, args ...any) string {
 	return code + ": " + fmt.Sprintf(format, args...)
 }
 
+// installGate refuses "on" while the node install is not complete: an install
+// process runs, the last install that changed the node did not complete, or
+// the node has no Kubernetes install. An "on" in the middle of an install
+// unmasks the automatic update units, and an unattended run then takes the
+// package lock from the install. It changes nothing. "Off" passes, because it
+// only masks and removes. Like gate, it runs before the lock and again inside
+// it: an install takes its own lock first and then waits for the apply lock,
+// so no "on" can change the node after the install has started.
+func (n *Node) installGate(enabled bool) (string, string) {
+	if !enabled {
+		return "", ""
+	}
+	state, err := n.InstallState()
+	if err != nil {
+		return ResultFailed, failed(ReasonStateUnreadable, "cannot read the node install state: %v; nothing changed", err)
+	}
+	switch {
+	case state.Running:
+		return ResultFailed, failed(ReasonNodeInstallIncomplete, "a node install runs on this node now; nothing changed. Wait for the install to end; RunOS then sends the setting again.")
+	case state.Incomplete:
+		return ResultFailed, failed(ReasonNodeInstallIncomplete, `the last node install on this node did not complete; nothing changed. Run "sudo runos install" again.`)
+	}
+	installed := false
+	for _, path := range []string{kubeletKubeconfig, adminKubeconfig} {
+		switch _, err := n.Lstat(path); {
+		case err == nil:
+			installed = true
+		case !errors.Is(err, fs.ErrNotExist):
+			return ResultFailed, failed(ReasonStateUnreadable, "cannot read %s: %v; nothing changed", path, err)
+		}
+	}
+	if !installed {
+		return ResultFailed, failed(ReasonNodeInstallIncomplete, `this node has no Kubernetes install yet; nothing changed. Run "sudo runos install" (or "sudo runos install k8s" after the WireGuard phase).`)
+	}
+	return "", ""
+}
+
 // gate decides, before any write, whether the node may be changed. It returns
 // an empty result when the change may go on, and otherwise the K2 result and
 // its reason. It is pure, and both the instruction and the local command run
@@ -266,10 +316,20 @@ func gate(r patchfacts.AutomaticUpdates) (string, string) {
 	return "", ""
 }
 
-// Apply runs one K2 request: the gate, the lock, the gate again, then on or
+// check runs the install gate and then the node gate. The install gate comes
+// first: the unit state during an install is a passing state, and the reply
+// must name the install, not a state that the install is about to change.
+func (n *Node) check(req Request) (string, string) {
+	if result, reason := n.installGate(req.Enabled); result != "" {
+		return result, reason
+	}
+	return gate(n.read())
+}
+
+// Apply runs one K2 request: the gates, the lock, the gates again, then on or
 // off. It never returns without a reply.
 func (n *Node) Apply(ctx context.Context, req Request) Reply {
-	if result, reason := gate(n.read()); result != "" {
+	if result, reason := n.check(req); result != "" {
 		return n.reply(result, reason)
 	}
 	unlock, err := n.Lock(ctx)
@@ -281,7 +341,7 @@ func (n *Node) Apply(ctx context.Context, req Request) Reply {
 }
 
 func (n *Node) applyLocked(ctx context.Context, req Request) Reply {
-	if result, reason := gate(n.read()); result != "" {
+	if result, reason := n.check(req); result != "" {
 		return n.reply(result, reason)
 	}
 	// NO CHANGE WHILE AN INSTALL RUNS. A masked unit loads as /dev/null, so
@@ -464,8 +524,8 @@ func (n *Node) restoreUnits(before map[string]unitSnap, unmask []string, cause e
 
 // maskFailure is the reply of a maskAll error before any file changed. After
 // one of the maskAll errors that guard a run it does not mask again, because
-// a mask could kill the run. Only install_running and busy are retryable,
-// and maskAll answers install_running only after it restored the units.
+// a mask could kill the run. Of the codes of this reply only install_running
+// is retryable, and maskAll answers it only after it restored the units.
 func (n *Node) maskFailure(code string, err error) Reply {
 	switch {
 	case errors.Is(err, errRestoreFailed):
@@ -727,12 +787,28 @@ func firstLine(s string) string {
 }
 
 // Retryable reports whether the reply is a failure that changed nothing and
-// can pass later: an install ran (install_running) or another change held
-// the lock (busy).
+// can pass later: an automatic install ran (install_running), another change
+// held the lock (busy), or the node install is not complete
+// (node_install_incomplete).
 func (r Reply) Retryable() bool {
+	switch r.failureCode() {
+	case ReasonInstallRunning, ReasonBusy, ReasonNodeInstallIncomplete:
+		return true
+	}
+	return false
+}
+
+// failureCode is the reason code of a failed reply, and empty otherwise.
+func (r Reply) failureCode() string {
 	if r.Result != ResultFailed {
-		return false
+		return ""
 	}
 	code, _, _ := strings.Cut(r.Reason, ":")
-	return code == ReasonInstallRunning || code == ReasonBusy
+	return code
+}
+
+// NodeInstallIncomplete reports whether the reply refuses "on" because the
+// node install is not complete.
+func (r Reply) NodeInstallIncomplete() bool {
+	return r.failureCode() == ReasonNodeInstallIncomplete
 }

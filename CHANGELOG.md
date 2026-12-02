@@ -25,6 +25,8 @@ as the GitHub release notes, so every released version needs a section here.
 
 ### Fixed
 
+- Automatic security updates are no longer turned on while a node install is not complete: "on" (instruction, `runos maintenance auto-security on` and the check at agent start) changes nothing and answers `failed` with `node_install_incomplete: <next step>` while an install process runs, after an install that did not complete, and on a node with neither `/etc/kubernetes/kubelet.conf` nor `/etc/kubernetes/admin.conf`; an install waits for an apply in flight, a second install at the same time is refused, and the agent sends its patch facts report when the install process ends instead of during it.
+
 - Every host `etcdctl` call of the agent now runs with `ETCDCTL_API=3` in its environment, whatever the agent's own environment holds: the snapshot calls of the Kubernetes upgrade and the etcd member calls (member list and remove, endpoint status and health, move-leader). The `etcd-client` package of Ubuntu 22.04 is etcdctl 3.3.25, which uses API v2 without that setting and answers `Incorrect Usage.` to every v3 call (measured against etcd 3.6.15). From etcdctl 3.4 on, API v3 is the default, so nothing changes there. `etcdctl` inside the etcd pod (`kubectl exec`) is the server's own build and already uses API v3.
 
 - A Kubernetes node upgrade that fails after it released the hold on kubeadm, kubelet or kubectl now holds all three again. Before, a failed kubeadm install, or a failed kubelet and kubectl install, returned before the hold, and left the package open to a plain `apt-get upgrade`. A hold that fails on the way out adds `kubeadm, kubelet and kubectl may be unheld` to the failure message.
