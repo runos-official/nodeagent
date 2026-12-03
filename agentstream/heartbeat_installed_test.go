@@ -17,8 +17,8 @@ import (
 // left the agent. The node is a temporary folder. systemctl and kubectl are
 // stubs, and they are the only programs on PATH.
 //
-// A control plane had a runtime-masked kubelet unit during an upgrade. Its API
-// server answered, and the heartbeat reported not_installed with no role.
+// The rule: a control plane with a masked or disabled kubelet unit can still
+// have a serving API server, so its heartbeat must not report not_installed.
 
 // The paths of a node after a Kubernetes install. A name that ends in a slash is
 // a folder.
