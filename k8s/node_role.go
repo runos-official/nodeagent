@@ -42,7 +42,7 @@ type RoleSnapshot struct {
 // Seams. Tests replace these to drive the role logic without a live cluster.
 var (
 	runKubectl = func(args ...string) ([]byte, error) { return kubectlWithTimeout(args...) }
-	statFile   = func(path string) bool { _, err := os.Stat(path); return err == nil }
+	statFile   = func(path string) bool { _, err := StatPath(path); return err == nil }
 	hostnameFn = os.Hostname
 )
 
