@@ -316,7 +316,7 @@ func gatherReport() statusReport {
 
 // kubernetesStatus is the Kubernetes section of the report.
 func kubernetesStatus() k8sStatus {
-	s := k8sStatus{Installed: k8s.IsInstalled()}
+	s := k8sStatus{Installed: k8s.KubernetesFilesPresent()}
 	if !s.Installed {
 		return s
 	}

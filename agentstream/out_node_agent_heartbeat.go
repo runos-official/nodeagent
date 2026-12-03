@@ -36,13 +36,19 @@ const nodeAgentHeartbeatInterval = 5 * time.Second
 // heartbeatNodeState is the Kubernetes part of one heartbeat: the roles and the
 // status of this node.
 func heartbeatNodeState() k8s.RoleSnapshot {
-	if k8s.IsInstalled() {
-		return k8s.NodeRoleSnapshot()
+	if !k8s.KubernetesFilesPresent() {
+		// Kubernetes is not installed. That IS a fresh, local fact, so the
+		// roles are known: this node holds no role.
+		return k8s.RoleSnapshot{Status: "not_installed", RolesKnown: true}
 	}
 
-	// Kubernetes is not installed. That IS a fresh, local fact, so the roles
-	// are known: this node holds no role.
-	return k8s.RoleSnapshot{Status: "not_installed", RolesKnown: true}
+	node := k8s.NodeRoleSnapshot()
+	// An installed node has a role. A reading with no role must not make
+	// Nodeward remove the roles that it holds.
+	if !node.IsCp && !node.IsWorker {
+		node.RolesKnown = false
+	}
+	return node
 }
 
 // NodeAgentHeartbeat sends a single heartbeat to Nodeward with the node's

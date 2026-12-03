@@ -1,10 +1,9 @@
 package k8s
 
 import (
-	"context"
+	"errors"
+	"io/fs"
 	"os"
-	"os/exec"
-	"time"
 )
 
 // StatPath reads the facts of one path of the node, for the Kubernetes file
@@ -12,41 +11,23 @@ import (
 // in place of the node.
 var StatPath = os.Stat
 
-// IsInstalled reports whether Kubernetes appears to be installed on this node.
-func IsInstalled() bool {
-	// Check if kubectl binary exists
-	if _, err := StatPath("/usr/bin/kubectl"); os.IsNotExist(err) {
-		return false
-	}
+// kubeletKubeconfigPath holds the credentials of the kubelet. kubeadm writes it
+// on every node that is part of a cluster.
+const kubeletKubeconfigPath = "/etc/kubernetes/kubelet.conf"
 
-	// Check if kubeadm binary exists
-	if _, err := StatPath("/usr/bin/kubeadm"); os.IsNotExist(err) {
-		return false
+// KubernetesFilesPresent reports whether Kubernetes is installed on this node:
+// /etc/kubernetes/kubelet.conf or /etc/kubernetes/admin.conf exists. It is false
+// only when both files do not exist. Any other fault of the read counts as
+// present, because that fault does not show that the node has no Kubernetes.
+//
+// The state of the kubelet unit is not evidence. A masked or disabled kubelet
+// does not remove the node from its cluster, and the API server of a control
+// plane can still answer.
+func KubernetesFilesPresent() bool {
+	for _, path := range []string{kubeletKubeconfigPath, adminKubeconfigPath} {
+		if _, err := StatPath(path); !errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
 	}
-
-	// Check if kubelet binary exists
-	if _, err := StatPath("/usr/bin/kubelet"); os.IsNotExist(err) {
-		return false
-	}
-
-	// Check if kubernetes config directory exists
-	if _, err := StatPath("/etc/kubernetes"); os.IsNotExist(err) {
-		return false
-	}
-
-	// Check if kubelet data directory exists
-	if _, err := StatPath("/var/lib/kubelet"); os.IsNotExist(err) {
-		return false
-	}
-
-	// Check if kubelet service exists and is enabled (with timeout)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "systemctl", "is-enabled", "kubelet")
-	err := cmd.Run()
-	if err != nil {
-		return false
-	}
-
-	return true
+	return false
 }
