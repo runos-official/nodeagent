@@ -33,6 +33,18 @@ type heartbeatRequest struct {
 
 const nodeAgentHeartbeatInterval = 5 * time.Second
 
+// heartbeatNodeState is the Kubernetes part of one heartbeat: the roles and the
+// status of this node.
+func heartbeatNodeState() k8s.RoleSnapshot {
+	if k8s.IsInstalled() {
+		return k8s.NodeRoleSnapshot()
+	}
+
+	// Kubernetes is not installed. That IS a fresh, local fact, so the roles
+	// are known: this node holds no role.
+	return k8s.RoleSnapshot{Status: "not_installed", RolesKnown: true}
+}
+
 // NodeAgentHeartbeat sends a single heartbeat to Nodeward with the node's
 // current role, status and version, and returns any send/decode error.
 func NodeAgentHeartbeat() error {
@@ -44,33 +56,15 @@ func NodeAgentHeartbeat() error {
 		externalIp = ""
 	}
 
-	var isCp bool
-	var isWorker bool
-	var status string
-	var rolesKnown bool
-
-	if k8s.IsInstalled() {
-		snapshot := k8s.NodeRoleSnapshot()
-		isCp = snapshot.IsCp
-		isWorker = snapshot.IsWorker
-		status = snapshot.Status
-		rolesKnown = snapshot.RolesKnown
-	} else {
-		// Kubernetes is not installed. That IS a fresh, local fact, so the roles
-		// are known: this node holds no role.
-		isCp = false
-		isWorker = false
-		status = "not_installed"
-		rolesKnown = true
-	}
+	node := heartbeatNodeState()
 
 	heartbeatRequestJsonB64, err := commons.JSONB64Encode(heartbeatRequest{
 		ExternalIpAddress: externalIp,
-		IsCp:              isCp,
-		IsWorker:          isWorker,
-		Status:            status,
+		IsCp:              node.IsCp,
+		IsWorker:          node.IsWorker,
+		Status:            node.Status,
 		Version:           version.Version,
-		RolesKnown:        rolesKnown,
+		RolesKnown:        node.RolesKnown,
 	})
 
 	if err != nil {

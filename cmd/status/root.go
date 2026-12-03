@@ -275,23 +275,7 @@ func gatherReport() statusReport {
 	}
 
 	// Kubernetes.
-	r.K8s.Installed = k8s.IsInstalled()
-	if r.K8s.Installed {
-		snap := k8s.NodeRoleSnapshot()
-		isCp := snap.IsCp
-		isWorker := snap.IsWorker
-		switch {
-		case isCp && isWorker:
-			r.K8s.NodeType = "control-plane (can run workloads)"
-		case isCp:
-			r.K8s.NodeType = "control-plane (dedicated)"
-		case isWorker:
-			r.K8s.NodeType = "worker"
-		default:
-			r.K8s.NodeType = "unknown"
-		}
-		r.K8s.Status = snap.Status
-	}
+	r.K8s = kubernetesStatus()
 
 	// Config.
 	r.Config.AID = config.GetAID()
@@ -328,6 +312,28 @@ func gatherReport() statusReport {
 	}
 
 	return r
+}
+
+// kubernetesStatus is the Kubernetes section of the report.
+func kubernetesStatus() k8sStatus {
+	s := k8sStatus{Installed: k8s.IsInstalled()}
+	if !s.Installed {
+		return s
+	}
+
+	snap := k8s.NodeRoleSnapshot()
+	switch {
+	case snap.IsCp && snap.IsWorker:
+		s.NodeType = "control-plane (can run workloads)"
+	case snap.IsCp:
+		s.NodeType = "control-plane (dedicated)"
+	case snap.IsWorker:
+		s.NodeType = "worker"
+	default:
+		s.NodeType = "unknown"
+	}
+	s.Status = snap.Status
+	return s
 }
 
 // certReport is the certificate section for a certificate that expires at
