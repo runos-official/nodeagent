@@ -365,6 +365,35 @@ func TestAFailedWriteLeavesTheOldStateFile(t *testing.T) {
 	}
 }
 
+// A damaged file whose replacement fails too leaves one warning that names both.
+func TestADamagedStateFileThatCannotBeReplacedWarnsOnce(t *testing.T) {
+	node := pendingNode(t, onsetT2)
+	c := node.collector()
+	putStateFile(t, node, "onset")
+	c.onset.rename = func(from, to string) error {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: syscall.EROFS}
+	}
+
+	wantFailedPass(t, node, c)
+	if got := string(stateFile(t, node)); got != "onset" {
+		t.Errorf("state file = %q, want it unchanged", got)
+	}
+	for _, part := range []string{"damaged", "cannot write", syscall.EROFS.Error()} {
+		if !strings.Contains(strings.Join(node.warnings, " "), part) {
+			t.Errorf("warnings = %q, want %q in them", node.warnings, part)
+		}
+	}
+}
+
+func TestAFolderThatCannotBeCreatedWarnsOnce(t *testing.T) {
+	node := pendingNode(t, onsetT1)
+	c := node.collector()
+	c.onset.path = filepath.Join(node.runDir, "missing", "runos", "reboot-required-onset.json")
+
+	wantFailedPass(t, node, c)
+	wantNoFile(t, filepath.Join(node.runDir, "missing"))
+}
+
 func TestASymbolicLinkAtTheStateFileIsLeft(t *testing.T) {
 	for name, content := range map[string]string{
 		"to a state file": stateBody(onsetT1, testBootID),
