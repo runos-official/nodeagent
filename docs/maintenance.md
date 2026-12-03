@@ -244,6 +244,62 @@ install writes the file, and later installs leave it as it is. `runos
 uninstall` keeps the file. Do not edit or delete it: the patch facts report
 reads it.
 
+While a reboot is pending, the agent keeps its onset in
+`/run/runos/reboot-required-onset.json`. The agent writes and removes this
+file. It reads the boot id from `/proc/sys/kernel/random/boot_id`.
+
+### The Onset of a Pending Reboot
+
+The patch facts report holds `rebootRequiredSince`, the time since when a node
+waits for a reboot. Ubuntu writes `/var/run/reboot-required` again on each
+later update that needs a reboot. The modification time of the flag is then the
+time of the last such update, not of the first one.
+
+The agent therefore keeps the earliest onset that it saw in the current boot:
+
+- The report holds the earlier of the stored onset and the flag time.
+- A restart or an update of the agent keeps the stored onset.
+- A read that finds no flag removes the stored onset.
+- A boot starts a new interval. The boot clears `/run`. The state file also
+  holds the boot id, and the agent discards an onset from another boot.
+- The agent does not compare the onset with the boot time. A flag with a time
+  before the boot keeps that time as its onset until the next boot.
+
+The state file holds one JSON document, with mode 0644:
+
+```json
+{"schema":1,"onset":"2026-01-02T03:04:05.123456789Z","bootId":"<kernel boot id>"}
+```
+
+**Limits.**
+
+- An onset that a later update replaced before the first read by an agent with
+  this rule is lost. This covers a node that already waits for a reboot when
+  the agent is updated to this rule, and a node whose agent was not running.
+- A flag that is removed and created again between two reads keeps the old
+  onset.
+- A clock correction discards nothing. An onset that the node recorded before
+  the correction stays as it was written.
+
+**When the stored onset cannot be used.** The report then still says that a
+reboot is required, and `rebootRequiredSince` is the flag time. The agent writes
+a warning to its log, once for each different failure text. It adds no entry to
+`fieldErrors`.
+
+| Failure | What the agent does with the file |
+|---|---|
+| The content is damaged | Replaces it |
+| The file cannot be read | Leaves it |
+| The file cannot be written | Tries again at the next report |
+| The file path is a symbolic link or not a regular file | Leaves it and writes nothing |
+| The folder is a symbolic link, belongs to another user, or is writable by another user | Reads, writes and removes nothing |
+| The boot id cannot be read | Leaves it. The stored onset returns when the boot id can be read again and is the same |
+
+While a failure lasts, a later write of the flag can therefore move the
+reported onset forward. It moves back when the failure ends only when the state
+file still holds the earlier onset. A state file that the agent cannot remove
+stays, and a new flag in the same boot then gets the old onset.
+
 ### Automatic Security Updates
 
 RunOS masks the five automatic package units at node install:

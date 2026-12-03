@@ -13,12 +13,18 @@
 // Every command the collector can run is a row of the table in commands.go, and
 // the collector runs nothing that is not in that table. The automatic update
 // state also rests on three RunOS policy files and their ownership line
-// (policy.go); the collector only reads those files. Exactly one row writes
-// anything, the package metadata refresh, and that row runs only on a slow pass
-// and only when no package manager lock is held. Every other row, and every
-// file the collector reads, leaves the node unchanged.
+// (policy.go); the collector only reads those files.
 //
-// The package writes one file outside the collector: the state file of
+// A collection pass changes the node in two ways. Exactly one row of the table
+// writes, the package metadata refresh, and that row runs only on a slow pass
+// and only when no package manager lock is held. Every pass also keeps the
+// state file of the onset of a pending reboot under /run/runos
+// (rebootonset.go): it writes the file when the stored onset changes, creates
+// the folder when it is missing, and removes the file when no reboot is
+// pending. Every other row, and every other file access of a pass, leaves the
+// node unchanged.
+//
+// The package writes one more file outside a collection pass: the state file of
 // beforeinstall.go, which `runos install` writes once, before it changes the
 // node. The collector only reads it.
 package patchfacts

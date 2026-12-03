@@ -40,6 +40,9 @@ type Collector struct {
 	lockHeld func() (bool, string, error)
 	// now reads the clock.
 	now func() time.Time
+	// onset keeps the onset of a pending reboot across passes and agent
+	// restarts.
+	onset *onsetStore
 }
 
 // New returns a Collector that reads the node it runs on.
@@ -51,6 +54,7 @@ func New() *Collector {
 		readDir:  os.ReadDir,
 		lockHeld: packageLockHeld,
 		now:      time.Now,
+		onset:    newOnsetStore(),
 	}
 }
 
@@ -62,8 +66,8 @@ func runArgv(name string, args ...string) (string, error) {
 }
 
 // exec runs one row of the command table, with names appended when the row
-// takes them. It is the ONLY way this package reaches the node, so a command
-// that is not a table row cannot run.
+// takes them. It is the ONLY way this package runs a program on the node, so a
+// command that is not a table row cannot run.
 func (c *Collector) exec(key string, names ...string) (string, error) {
 	row, err := lookupCommand(key)
 	if err != nil {
@@ -161,22 +165,9 @@ func (c *Collector) collectReboot(rec *Record) {
 	// never "RunOS does not know".
 	rec.RebootTriggerPackages = []string{}
 
-	info, err := c.stat(pathRebootRequired)
-	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			rec.noteFieldError("rebootRequired", fmt.Sprintf("cannot read %s: %v", pathRebootRequired, err))
-		}
-		// No flag file is a real answer: no reboot is pending. There is then no
-		// onset and no trigger list, and neither is an error.
+	c.collectRebootFlag(rec)
+	if !rec.RebootRequired {
 		return
-	}
-	rec.RebootRequired = true
-
-	since := info.ModTime().UTC()
-	if since.IsZero() {
-		rec.noteFieldError("rebootRequiredSince", fmt.Sprintf("%s has no readable modification time", pathRebootRequired))
-	} else {
-		rec.RebootRequiredSince = &since
 	}
 
 	b, err := c.readFile(pathRebootRequiredPkg)
@@ -189,6 +180,37 @@ func (c *Collector) collectReboot(rec *Record) {
 	if names := parseLines(string(b)); len(names) > 0 {
 		rec.RebootTriggerPackages = names
 	}
+}
+
+// collectRebootFlag fills rebootRequired and rebootRequiredSince. The onset is
+// the earliest one of the current boot (rebootonset.go).
+func (c *Collector) collectRebootFlag(rec *Record) {
+	onsetMu.Lock()
+	defer onsetMu.Unlock()
+
+	info, err := c.stat(pathRebootRequired)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		// No flag file is a real answer: no reboot is pending. There is then no
+		// onset and no trigger list, and neither is an error. The interval of
+		// the stored onset has ended.
+		c.onset.ended()
+		return
+	case err != nil:
+		// The agent does not know whether the interval has ended, so it leaves
+		// the stored onset.
+		rec.noteFieldError("rebootRequired", fmt.Sprintf("cannot read %s: %v", pathRebootRequired, err))
+		return
+	}
+	rec.RebootRequired = true
+
+	flagged := info.ModTime().UTC()
+	if flagged.IsZero() {
+		rec.noteFieldError("rebootRequiredSince", fmt.Sprintf("%s has no readable modification time", pathRebootRequired))
+		return
+	}
+	since := c.onset.pending(flagged)
+	rec.RebootRequiredSince = &since
 }
 
 func (c *Collector) collectInstalledKernels(rec *Record) {
