@@ -67,6 +67,12 @@ means for the agent's privileges.
   that balances Kubernetes API traffic across control-plane nodes and is
   refreshed as the control-plane set changes.
 - **etcd.** Manages etcd membership, including removing a departing member.
+- **Kubernetes upgrade record.** Keeps the outcome of each upgrade run in
+  `/var/lib/runos/k8s-upgrade/outcome.json` and holds a lock on
+  `/run/runos/k8s-upgrade.lock` while the run is alive, so a reply that never
+  arrives does not lose the result. The upgrade handler sends its own reply, so
+  that the lock also covers the send. See
+  [maintenance.md](maintenance.md#the-upgrade-outcome-record).
 - **VIP failover.** Manages a virtual IP for resilient control-plane access.
 - **Health + status.** Heartbeats and node-status reporting back to the control
   plane.

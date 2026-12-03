@@ -425,6 +425,108 @@ The upgrade reply also names the kubeadm manifest backup folder of the run in
 starts with `kubeadm-backup-manifests-` and that kubeadm wrote during this
 run.
 
+### The Upgrade Outcome Record
+
+The reply of a Kubernetes upgrade is lost when the connection to the control
+plane drops while the upgrade runs. The agent does not send it again. It keeps
+the outcome of each run on the node instead, in
+`/var/lib/runos/k8s-upgrade/outcome.json` (folder mode 0700, file mode 0600,
+owned by root). There is one file: the latest run replaces the earlier one.
+`runos uninstall` removes the folder.
+
+| Name | Type | Content |
+|---|---|---|
+| `schema` | integer | 1 |
+| `runId` | string | A random UUID, new for each accepted instruction |
+| `targetVersion` | string | The Kubernetes version of the request |
+| `isFirstCp` | boolean | As in the request |
+| `startedAt` | string | RFC 3339, UTC, whole seconds |
+| `state` | string | `running` or `finished` |
+| `step` | string | The step that runs now, or the last step that started: one of the `failedStep` words of the reply |
+| `etcdImageAtStart` | string, optional | The image of the live etcd static pod manifest before the run changed anything. Absent when the node has no etcd manifest or the image cannot be read from it |
+
+A record with `state` `finished` also has these names. Each value is the value
+of the reply.
+
+| Name | Type | Present |
+|---|---|---|
+| `finishedAt` | string | Always |
+| `success` | boolean | Always |
+| `changesMade` | boolean | Always |
+| `failedStep` | string | When the reply has a value |
+| `reason` | string | When the reply has a value |
+| `kubeadmBackupDir` | string | When the reply has a value |
+| `preUpgradeSnapshot` | object | When the reply has a value |
+| `previousVersion` | string | When the reply has a value |
+| `newVersion` | string | When the reply has a value |
+
+An optional name with an empty reply value is left out. The record never holds
+an empty string, a message or command output.
+
+**When the agent writes it.** Each write replaces the file atomically
+(temporary file, sync, rename).
+
+1. At the start, before the first command: `state` `running`, `step`
+   `preflight`.
+2. At each step change: the new `step`.
+3. At the end: `state` `finished` with the result, before the reply is sent.
+   The write happens also when the send fails.
+
+**A failed write.** When the first write fails, the upgrade ends with
+`failedStep` `preflight`, `changesMade` false and `reason`
+`outcome_record_failed`, and it runs no command. When the write of the step
+`kubeadm_upgrade` fails, the upgrade ends before kubeadm starts, with
+`failedStep` `kubeadm_package` and the same reason. Any other failed write is
+logged (`cannot write ... to the upgrade outcome record`) and the upgrade goes
+on. The record then lags behind the run: it can name an earlier step, or stay
+at `running` after the run ended.
+
+**The lock.** The agent holds an exclusive `flock` on
+`/run/runos/k8s-upgrade.lock` from before the first write until after the last
+write and the reply send. It waits up to 10 seconds for the lock. When another
+upgrade holds the lock for that long, the agent refuses the new one with
+`failedStep` `preflight` and `reason` `upgrade_already_running`, and leaves the
+record as it is. When the lock file cannot be opened or locked at all, the
+refusal has `reason` `outcome_record_failed`. The kernel frees the lock when
+the agent process ends.
+
+**The contract for a reader.** A reader needs root. It reads the record and the
+lock together:
+
+1. Try a non-blocking exclusive `flock` on the lock file. Never create the file.
+2. Granted: read the record while you hold the lock, then release it. The lock
+   is free.
+3. Refused because another process holds it: read the record. The lock is held.
+4. No lock file: read the record, then look for the lock file again. When there
+   is still no file, the lock is free. When the file exists now, start again at
+   step 1. After three rounds that each found the file only on the second look,
+   the lock state is not known. Any other fault of the lock test also means that
+   the lock state is not known.
+
+Hold the lock only for the read: an upgrade that waits more than 10 seconds for
+it is refused. A missing lock file means that nothing holds the lock. The agent
+creates the file before the first write, so a record at `running` with no lock
+file is a run that ended without its last write: a reboot clears `/run`.
+
+| The reader sees | Meaning |
+|---|---|
+| No record | `none`: not proof that no upgrade ran. An older agent writes no record |
+| A record that cannot be read, is not JSON or has another `schema` | `unreadable`: not proof of success or of no run |
+| `running`, lock held | The run is alive |
+| `running`, lock free | The run ended without its last write: the agent stopped, the node rebooted, or the write failed |
+| `running`, lock state not known | Not known |
+| `finished` | The result of the run, whatever the lock says |
+
+A free lock says nothing about a `kubeadm` or package command that an
+interrupted agent left running.
+
+To look by hand, without taking the lock:
+
+```bash
+sudo cat /var/lib/runos/k8s-upgrade/outcome.json
+sudo lslocks | grep k8s-upgrade   # a line means that a process holds the lock
+```
+
 ### Creating a Backup
 
 ```bash
