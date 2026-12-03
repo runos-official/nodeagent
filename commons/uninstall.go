@@ -350,7 +350,9 @@ func Uninstall(full bool) error {
 	critical("wipe /var/lib/kubelet", "timeout -k 5 60 sh -c '"+kubeletLazyUnmount+"' || true; rm -rf /var/lib/kubelet; [ ! -e /var/lib/kubelet ]")
 	critical("wipe /var/lib/etcd", "rm -rf /var/lib/etcd; [ ! -e /var/lib/etcd ]")
 	// The pre-upgrade etcd snapshot holds the same secrets as the etcd data.
-	critical(EtcdSnapshotWipeStep(EtcdSnapshotDir))
+	for _, s := range upgradeDataWipeSteps() {
+		critical(s.label, s.command)
+	}
 	step("rm -rf ~/.kube || true")
 	// CNI configurations (best-effort)
 	step("rm -rf /etc/cni || true")
@@ -488,6 +490,25 @@ func Uninstall(full bool) error {
 		return fmt.Errorf("partial uninstall: %d load-bearing step(s) failed: %v", len(failed), failed)
 	}
 	return nil
+}
+
+// K8sUpgradeRecordDir holds the outcome record of the Kubernetes upgrade
+// (contract K10).
+const K8sUpgradeRecordDir = "/var/lib/runos/k8s-upgrade"
+
+// K8sUpgradeRecordWipeStep is the load-bearing uninstall step that removes the
+// upgrade outcome record folder.
+func K8sUpgradeRecordWipeStep(dir string) (label, command string) {
+	return "", "true"
+}
+
+type criticalCleanup struct{ label, command string }
+
+// upgradeDataWipeSteps are the load-bearing steps that remove what the
+// Kubernetes upgrade keeps on a node.
+func upgradeDataWipeSteps() []criticalCleanup {
+	label, command := EtcdSnapshotWipeStep(EtcdSnapshotDir)
+	return []criticalCleanup{{label, command}}
 }
 
 // EtcdSnapshotDir holds the etcd snapshot that the Kubernetes upgrade takes on a

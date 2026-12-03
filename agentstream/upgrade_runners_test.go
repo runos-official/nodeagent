@@ -26,12 +26,18 @@ type savedUpgradeRunners struct {
 	kubeadmTmp   string
 	apiManifest  string
 	etcdManifest string
+	outcomeDir   string
+	lockPath     string
+	lockWait     time.Duration
+	newRunID     func() string
+	rename       func(string, string) error
 }
 
 func saveUpgradeRunners() savedUpgradeRunners {
 	return savedUpgradeRunners{upgradeRunShell, upgradeRunArgv, upgradeRunEtcdctl, upgradeStreamArgv,
 		upgradeWriteFile, upgradeWriteAtomic, upgradeHostname, upgradeLockProbe, upgradeNow, upgradeSleep,
-		upgradeFreeBytes, upgradeSnapshotDir, upgradeKubeadmTmpDir, upgradeAPIServerManifest, upgradeEtcdManifest}
+		upgradeFreeBytes, upgradeSnapshotDir, upgradeKubeadmTmpDir, upgradeAPIServerManifest, upgradeEtcdManifest,
+		upgradeOutcomeDir, upgradeLockPath, upgradeLockWait, upgradeNewRunID, atomicRename}
 }
 
 func restoreUpgradeRunners(s savedUpgradeRunners) {
@@ -40,6 +46,8 @@ func restoreUpgradeRunners(s savedUpgradeRunners) {
 	upgradeLockProbe, upgradeNow, upgradeSleep, upgradeFreeBytes = s.lockProbe, s.now, s.sleep, s.freeBytes
 	upgradeSnapshotDir, upgradeKubeadmTmpDir = s.snapshotDir, s.kubeadmTmp
 	upgradeAPIServerManifest, upgradeEtcdManifest = s.apiManifest, s.etcdManifest
+	upgradeOutcomeDir, upgradeLockPath, upgradeLockWait = s.outcomeDir, s.lockPath, s.lockWait
+	upgradeNewRunID, atomicRename = s.newRunID, s.rename
 }
 
 // The answers of a healthy etcd member, in the JSON form etcdctl prints with
@@ -113,6 +121,8 @@ func installUpgradeRecorder(r *upgradeRecorder) {
 	upgradeKubeadmTmpDir = filepath.Join(r.root, "etc/kubernetes/tmp")
 	upgradeAPIServerManifest = filepath.Join(r.root, "etc/kubernetes/manifests/kube-apiserver.yaml")
 	upgradeEtcdManifest = filepath.Join(r.root, "etc/kubernetes/manifests/etcd.yaml")
+	upgradeOutcomeDir = filepath.Join(r.root, "var/lib/runos/k8s-upgrade")
+	upgradeLockPath = filepath.Join(r.root, "run/runos/k8s-upgrade.lock")
 }
 
 // prepareUpgradeRoot creates the node files of the recorder: the static pod
@@ -131,6 +141,16 @@ func prepareUpgradeRoot(t *testing.T, r *upgradeRecorder) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// outcomeFile is the upgrade outcome record under the recorder root.
+func (r *upgradeRecorder) outcomeFile() string {
+	return filepath.Join(r.root, "var/lib/runos/k8s-upgrade", upgradeOutcomeName)
+}
+
+// lockFile is the upgrade lock file under the recorder root.
+func (r *upgradeRecorder) lockFile() string {
+	return filepath.Join(r.root, "run/runos/k8s-upgrade.lock")
 }
 
 // snapshotFile and factsFile are the final snapshot paths under the recorder root.
