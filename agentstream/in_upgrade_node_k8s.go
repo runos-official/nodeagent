@@ -51,10 +51,18 @@ type upgradeNodeK8sRequest struct {
 	IsFirstCp               bool   `json:"isFirstCp"`
 }
 
-// upgradeReasonPackageLockTimeout is the reason of an upgrade that gave up
-// because another process held the package lock for longer than
-// commons.PackageLockCeiling. Every other failure sends no reason.
-const upgradeReasonPackageLockTimeout = "package_lock_timeout"
+// The reasons of a failed upgrade. Every other failure sends no reason.
+const (
+	// upgradeReasonPackageLockTimeout: another process held the package lock
+	// for longer than commons.PackageLockCeiling.
+	upgradeReasonPackageLockTimeout = "package_lock_timeout"
+	// upgradeReasonAlreadyRunning: another upgrade of this node holds the
+	// upgrade lock.
+	upgradeReasonAlreadyRunning = "upgrade_already_running"
+	// upgradeReasonOutcomeRecordFailed: the upgrade lock cannot be used, or the
+	// outcome record cannot be written where the run must not go on without it.
+	upgradeReasonOutcomeRecordFailed = "outcome_record_failed"
+)
 
 type upgradeNodeK8sResponse struct {
 	Success         bool   `json:"success"`
@@ -82,7 +90,15 @@ func HandleUpgradeNodeK8s(instruction *pb.ToNodeAgent) (*pb.FromNodeAgent, error
 	return handleUpgradeNodeK8s(instruction, NewProgressTagger(instruction))
 }
 
-func handleUpgradeNodeK8s(instruction *pb.ToNodeAgent, progress *ProgressTagger) (result *pb.FromNodeAgent, _ error) {
+func handleUpgradeNodeK8s(instruction *pb.ToNodeAgent, progress *ProgressTagger) (*pb.FromNodeAgent, error) {
+	return upgradeNodeK8s(instruction, progress, nil)
+}
+
+// upgradeNodeK8s runs one upgrade. deliver, when set, sends the reply of an
+// accepted instruction while the run still holds the upgrade lock, and the
+// function then returns no reply. The reply of a payload that is not accepted
+// is always returned.
+func upgradeNodeK8s(instruction *pb.ToNodeAgent, progress *ProgressTagger, deliver func(*pb.FromNodeAgent)) (result *pb.FromNodeAgent, _ error) {
 	roslog.I("Executing HandleUpgradeNodeK8s")
 	run := &upgradeRun{progress: progress, tag: instruction.Tag, start: upgradeNow(), step: upgradeStepPreflight}
 
@@ -100,9 +116,39 @@ func handleUpgradeNodeK8s(instruction *pb.ToNodeAgent, progress *ProgressTagger)
 	if err := validateUpgradeNodeK8sRequest(req); err != nil {
 		return run.fail("refusing the upgrade: %v", err), nil
 	}
+	// One upgrade at a time, and a reader of the outcome record can see that
+	// this run is alive (contract K10).
+	release, err := lockUpgradeRun()
+	if err != nil {
+		reply := run.refuseWithoutLock(err)
+		if deliver == nil {
+			return reply, nil
+		}
+		deliver(reply)
+		return nil, nil
+	}
+	// The first deferred function, so it runs after every other one: the final
+	// write of the record, then the reply, then the lock. After a panic there is
+	// no reply, the record stays at running, and only the lock is released.
+	defer func() {
+		defer release()
+		if result == nil {
+			return
+		}
+		run.finishRecord(result)
+		if deliver != nil {
+			deliver(result)
+			result = nil
+		}
+	}()
 	// The upgrade can change package state on success or on any later failure.
 	// Collect fresh facts after every accepted upgrade instruction.
 	defer TriggerNodePatchFactsReport()
+
+	if err := run.startRecord(req); err != nil {
+		return run.failWithReason(upgradeReasonOutcomeRecordFailed,
+			"cannot write the upgrade outcome record %s: %v; the upgrade stops before any change", upgradeOutcomePath(), err), nil
+	}
 
 	previous := getCurrentKubeletVersion()
 	run.previous = previous
@@ -233,11 +279,18 @@ func handleUpgradeNodeK8s(instruction *pb.ToNodeAgent, progress *ProgressTagger)
 		return run.failPackageStep("apt-mark hold kubeadm", err, out), nil
 	}
 
+	// The outcome record names the kubeadm step first, and kubeadm does not
+	// start without it: a run that ends without a reply is read from the record,
+	// and the snapshot facts must not claim a kubeadm that never ran.
+	if err := run.enterRecorded(upgradeStepKubeadmUpgrade); err != nil {
+		return run.failWithReason(upgradeReasonOutcomeRecordFailed,
+			"cannot write the step %s to the upgrade outcome record %s: %v; kubeadm did not start",
+			upgradeStepKubeadmUpgrade, upgradeOutcomePath(), err), nil
+	}
 	// Record that this attempt reached kubeadm before kubeadm starts. A retry
 	// of the same upgrade then keeps the snapshot (amendment A2). With the flag
 	// still false a retry would replace the snapshot, which is correct only
 	// while kubeadm has not run, so a failed write stops here.
-	run.at(upgradeStepKubeadmUpgrade)
 	if err := run.markFacts(func(f *preUpgradeFacts) { f.ReachedKubeadmUpgrade = true }); err != nil {
 		return run.fail("cannot record the kubeadm step in %s: %v; kubeadm did not start", run.factsPath, err), nil
 	}
@@ -439,10 +492,27 @@ type upgradeRun struct {
 	snapshot  *preUpgradeSnapshot
 	facts     *preUpgradeFacts
 	factsPath string
+	// record is the outcome record of this run, set by W1.
+	record *upgradeOutcome
 }
 
-// at sets the step that a failure from here on reports.
-func (r *upgradeRun) at(step string) { r.step = step }
+// at sets the step that a failure from here on reports, and writes it to the
+// outcome record. A failed write is logged and the upgrade goes on.
+func (r *upgradeRun) at(step string) {
+	r.step = step
+	if err := r.writeRecordStep(step); err != nil {
+		r.warnRecord("the step "+step, err)
+	}
+}
+
+// enterRecorded moves to a step only when the outcome record holds it.
+func (r *upgradeRun) enterRecorded(step string) error {
+	if err := r.writeRecordStep(step); err != nil {
+		return err
+	}
+	r.step = step
+	return nil
+}
 
 // reply adds the K7 fields to resp, writes one agent log line with them, and
 // encodes the reply.
@@ -482,9 +552,14 @@ func encodeUpgradeResponse(resp upgradeNodeK8sResponse, tag string) *pb.FromNode
 
 // fail ends the upgrade at the current step.
 func (r *upgradeRun) fail(format string, args ...any) *pb.FromNodeAgent {
+	return r.failWithReason("", format, args...)
+}
+
+// failWithReason is fail with a reason word in the reply.
+func (r *upgradeRun) failWithReason(reason, format string, args ...any) *pb.FromNodeAgent {
 	msg := fmt.Sprintf(format, args...)
 	sendUpgradeLog(r.progress, msg, 3)
-	return r.reply(upgradeNodeK8sResponse{Success: false, Message: msg})
+	return r.reply(upgradeNodeK8sResponse{Success: false, Message: msg, Reason: reason})
 }
 
 // upgradePackageShell runs a package command that takes a package lock. It
@@ -531,9 +606,8 @@ func (r *upgradeRun) failPackageStep(step string, err error, out string) *pb.Fro
 	if !errors.As(err, &lockErr) {
 		return r.fail("%s failed: %v (%s)", step, err, tailOutput(out, 500))
 	}
-	msg := fmt.Sprintf("%v; %s could not take the lock (%s)", lockErr, step, tailOutput(out, 500))
-	sendUpgradeLog(r.progress, msg, 3)
-	return r.reply(upgradeNodeK8sResponse{Success: false, Message: msg, Reason: upgradeReasonPackageLockTimeout})
+	return r.failWithReason(upgradeReasonPackageLockTimeout, "%v; %s could not take the lock (%s)",
+		lockErr, step, tailOutput(out, 500))
 }
 
 // appendUpgradeFailureNote adds note to the message of a failed upgrade reply.

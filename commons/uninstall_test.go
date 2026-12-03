@@ -541,3 +541,32 @@ func TestLinkDNSGuardCleanupSteps_RemovesOnlyTheDropInNotDnsmasq(t *testing.T) {
 		t.Errorf("the cleanup must not remove dnsmasq's own configuration:\n%s", joined)
 	}
 }
+
+// Story 598, contract K10: `runos uninstall` removes the upgrade outcome record
+// folder, as a load-bearing step that proves the folder is gone.
+func TestUninstallRemovesTheUpgradeRecordFolder(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "k8s-upgrade")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "outcome.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	label, command := K8sUpgradeRecordWipeStep(dir)
+	if !strings.Contains(label, dir) {
+		t.Errorf("label %q does not name the folder", label)
+	}
+	runStep(t, command, "")
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("the folder is still there: %v", err)
+	}
+
+	var labels []string
+	for _, s := range upgradeDataWipeSteps() {
+		labels = append(labels, s.label)
+	}
+	want := []string{"wipe /var/lib/runos/etcd-snapshots", "wipe /var/lib/runos/k8s-upgrade"}
+	if strings.Join(labels, "; ") != strings.Join(want, "; ") {
+		t.Errorf("upgrade data wipe steps = %q, want %q", labels, want)
+	}
+}

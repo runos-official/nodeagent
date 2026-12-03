@@ -479,6 +479,10 @@ func newestKubeadmBackupDir(root string, since time.Time) string {
 	return best
 }
 
+// atomicRename publishes the temporary file of writeFileAtomic. Tests replace
+// it to stop a write between the temporary file and the rename.
+var atomicRename = os.Rename
+
 // writeFileAtomic writes data to a temporary file in the folder of path and
 // renames it over path.
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
@@ -505,7 +509,7 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 		_ = os.Remove(name)
 		return err
 	}
-	if err := os.Rename(name, path); err != nil {
+	if err := atomicRename(name, path); err != nil {
 		_ = os.Remove(name)
 		return err
 	}
