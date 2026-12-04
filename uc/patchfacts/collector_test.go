@@ -499,10 +499,10 @@ func TestRebootRequiredAndItsTriggers(t *testing.T) {
 		if rec.RebootRequiredSince == nil || !rec.RebootRequiredSince.Equal(time.Unix(flagged, 0).UTC()) {
 			t.Errorf("RebootRequiredSince = %v, want %v", rec.RebootRequiredSince, time.Unix(flagged, 0).UTC())
 		}
-		// The onset is the flag's own time, not the boot time, so the server's
-		// reboot-pending age is minutes and not days.
-		if rec.BootTime != nil && !rec.RebootRequiredSince.After(*rec.BootTime) {
-			t.Error("RebootRequiredSince is not after BootTime")
+		// The onset of a first read is the flag's own time, never the boot
+		// time, so the server's reboot-pending age is minutes and not days.
+		if rec.BootTime != nil && rec.RebootRequiredSince.Equal(*rec.BootTime) {
+			t.Error("RebootRequiredSince is the boot time")
 		}
 	})
 

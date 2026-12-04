@@ -84,10 +84,12 @@ type Record struct {
 	// reboot-required flag.
 	RebootRequired bool `json:"rebootRequired"`
 
-	// RebootRequiredSince is when the reboot became pending: the modification
-	// time of the reboot-required flag file. The file sits on a memory file
-	// system that the boot clears, so the time is always after the boot and
-	// always on the node's clock.
+	// RebootRequiredSince is when the reboot became pending: the earliest
+	// modification time of the reboot-required flag file that the agent saw in
+	// the current boot (rebootonset.go). A later package run writes the flag
+	// again and does not move this time. It is on the node's clock. It is
+	// normally after the boot, but a backdated flag or a stepped clock gives an
+	// earlier time.
 	//
 	// It is nil when no reboot is pending, or when the flag's time could not be
 	// read. A nil onset makes the server's reboot-pending age nil. The server

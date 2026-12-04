@@ -161,7 +161,16 @@ const (
 	// the newest rotated file is the .1.gz beside it (unattended.go).
 	pathUnattendedLog        = "/var/log/unattended-upgrades/unattended-upgrades.log"
 	pathUnattendedLogRotated = "/var/log/unattended-upgrades/unattended-upgrades.log.1.gz"
+
+	// pathBootID names the current boot, for the onset of a pending reboot
+	// (rebootonset.go).
+	pathBootID = "/proc/sys/kernel/random/boot_id"
 )
+
+// pathRebootOnsetState is the one file that a collection pass writes and
+// removes. It keeps the onset of the pending reboot of the current boot
+// (rebootonset.go).
+const pathRebootOnsetState = "/run/runos/reboot-required-onset.json"
 
 // The collector also reads PathAutomaticUpdatesBeforeInstall
 // (beforeinstall.go), the state file that `runos install` writes once. The
