@@ -1,0 +1,85 @@
+2026-12-01 04:18:48,503 INFO Checking if system is running on battery is skipped. Please install powermgmt-base package to check power status and skip installing updates when the system is running on battery.
+2026-12-01 04:18:48,503 INFO Checking if connection is metered is skipped. Please install python3-gi package to detect metered connections and skip downloading updates.
+2026-12-01 04:18:48,503 INFO Starting unattended upgrades script
+2026-12-01 04:18:48,503 INFO Allowed origins are: origin=Debian,codename=bookworm,label=Debian, origin=Debian,codename=bookworm,label=Debian-Security, origin=Debian,codename=bookworm-security,label=Debian-Security
+2026-12-01 04:18:48,503 INFO Initial blacklist: 
+2026-12-01 04:18:48,503 INFO Initial whitelist (not strict): 
+2026-12-01 04:18:52,063 INFO Option --dry-run given, *not* performing real actions
+2026-12-01 04:18:52,063 INFO Packages that will be upgraded: gir1.2-rsvg-2.0 imagemagick imagemagick-6-common imagemagick-6.q16 libcups2 libde265-0 libmagickcore-6-arch-config libmagickcore-6-headers libmagickcore-6.q16-6 libmagickcore-6.q16-6-extra libmagickcore-6.q16-dev libmagickcore-dev libmagickwand-6-headers libmagickwand-6.q16-6 libmagickwand-6.q16-dev libmagickwand-dev libpam-modules libpam-modules-bin libpam-runtime libpam0g librsvg2-2 librsvg2-common librsvg2-dev libzstd-dev libzstd1 linux-libc-dev patch zlib1g zlib1g-dev
+2026-12-01 04:18:52,063 INFO Writing dpkg log to /var/log/unattended-upgrades/unattended-upgrades-dpkg.log
+2026-12-01 04:18:56,810 INFO All upgrades installed
+2026-12-01 04:18:56,902 INFO The list of kept packages can't be calculated in dry-run mode.
+2026-12-01 04:18:58,996 INFO Checking if system is running on battery is skipped. Please install powermgmt-base package to check power status and skip installing updates when the system is running on battery.
+2026-12-01 04:18:58,996 INFO Checking if connection is metered is skipped. Please install python3-gi package to detect metered connections and skip downloading updates.
+2026-12-01 04:18:58,996 INFO Starting unattended upgrades script
+2026-12-01 04:18:58,996 ERROR Lock could not be acquired (another package manager running?)
+2026-12-01 04:19:27,915 INFO Checking if system is running on battery is skipped. Please install powermgmt-base package to check power status and skip installing updates when the system is running on battery.
+2026-12-01 04:19:27,915 INFO Checking if connection is metered is skipped. Please install python3-gi package to detect metered connections and skip downloading updates.
+2026-12-01 04:19:27,915 INFO Starting unattended upgrades script
+2026-12-01 04:19:27,915 INFO Allowed origins are: origin=Debian,codename=bookworm,label=Debian, origin=Debian,codename=bookworm,label=Debian-Security, origin=Debian,codename=bookworm-security,label=Debian-Security
+2026-12-01 04:19:27,915 INFO Initial blacklist: 
+2026-12-01 04:19:27,915 INFO Initial whitelist (not strict): 
+2026-12-01 04:19:48,410 INFO Packages that will be upgraded: gir1.2-rsvg-2.0 imagemagick imagemagick-6-common imagemagick-6.q16 libcups2 libde265-0 libmagickcore-6-arch-config libmagickcore-6-headers libmagickcore-6.q16-6 libmagickcore-6.q16-6-extra libmagickcore-6.q16-dev libmagickcore-dev libmagickwand-6-headers libmagickwand-6.q16-6 libmagickwand-6.q16-dev libmagickwand-dev libpam-modules libpam-modules-bin libpam-runtime libpam0g librsvg2-2 librsvg2-common librsvg2-dev libzstd-dev libzstd1 linux-libc-dev patch zlib1g zlib1g-dev
+2026-12-01 04:19:48,411 INFO Writing dpkg log to /var/log/unattended-upgrades/unattended-upgrades-dpkg.log
+2026-12-01 04:19:48,616 ERROR Installing the upgrades failed!
+2026-12-01 04:19:48,616 ERROR error message: installArchives() failed
+2026-12-01 04:19:48,616 ERROR dpkg returned a error! See /var/log/unattended-upgrades/unattended-upgrades-dpkg.log for details
+2026-12-01 04:19:48,671 INFO Package gir1.2-rsvg-2.0 is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,673 INFO Package imagemagick is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,673 INFO Package imagemagick-6-common is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,673 INFO Package imagemagick-6.q16 is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,677 INFO Package libcups2 is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,677 INFO Package libde265-0 is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,683 INFO Package libmagickcore-6-arch-config is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,683 INFO Package libmagickcore-6-headers is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,683 INFO Package libmagickcore-6.q16-6 is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,683 INFO Package libmagickcore-6.q16-6-extra is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,683 INFO Package libmagickcore-6.q16-dev is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,683 INFO Package libmagickcore-dev is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,683 INFO Package libmagickwand-6-headers is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,683 INFO Package libmagickwand-6.q16-6 is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,684 INFO Package libmagickwand-6.q16-dev is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,684 INFO Package libmagickwand-dev is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,686 INFO Package libpam-modules is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,686 INFO Package libpam-modules-bin is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,686 INFO Package libpam-runtime is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,686 INFO Package libpam0g is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,687 INFO Package librsvg2-2 is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,687 INFO Package librsvg2-common is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,687 INFO Package librsvg2-dev is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,691 INFO Package libzstd-dev is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,691 INFO Package libzstd1 is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,692 INFO Package linux-libc-dev is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,695 INFO Package patch is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,704 INFO Package zlib1g is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:48,705 INFO Package zlib1g-dev is kept back because a related package is kept back or due to local apt_preferences(5).
+2026-12-01 04:19:51,823 ERROR Lock file is already taken, exiting
+2026-12-01 04:20:08,806 INFO Checking if system is running on battery is skipped. Please install powermgmt-base package to check power status and skip installing updates when the system is running on battery.
+2026-12-01 04:20:08,806 INFO Checking if connection is metered is skipped. Please install python3-gi package to detect metered connections and skip downloading updates.
+2026-12-01 04:20:08,806 INFO Starting unattended upgrades script
+2026-12-01 04:20:08,807 INFO Allowed origins are: origin=Debian,codename=bookworm,label=Debian, origin=Debian,codename=bookworm,label=Debian-Security, origin=Debian,codename=bookworm-security,label=Debian-Security
+2026-12-01 04:20:08,807 INFO Initial blacklist: 
+2026-12-01 04:20:08,807 INFO Initial whitelist (not strict): 
+2026-12-01 04:20:14,344 INFO Checking if system is running on battery is skipped. Please install powermgmt-base package to check power status and skip installing updates when the system is running on battery.
+2026-12-01 04:20:14,344 INFO Checking if connection is metered is skipped. Please install python3-gi package to detect metered connections and skip downloading updates.
+2026-12-01 04:20:14,344 INFO Starting unattended upgrades script
+2026-12-01 04:20:14,344 INFO Allowed origins are: origin=Debian,codename=bookworm,label=Debian, origin=Debian,codename=bookworm,label=Debian-Security, origin=Debian,codename=bookworm-security,label=Debian-Security
+2026-12-01 04:20:14,344 INFO Initial blacklist: 
+2026-12-01 04:20:14,345 INFO Initial whitelist (not strict): 
+2026-12-01 04:20:16,319 INFO Packages that will be upgraded: gir1.2-rsvg-2.0 imagemagick imagemagick-6-common imagemagick-6.q16 libcups2 libde265-0 libmagickcore-6-arch-config libmagickcore-6-headers libmagickcore-6.q16-6 libmagickcore-6.q16-6-extra libmagickcore-6.q16-dev libmagickcore-dev libmagickwand-6-headers libmagickwand-6.q16-6 libmagickwand-6.q16-dev libmagickwand-dev libpam-modules libpam-modules-bin libpam-runtime libpam0g librsvg2-2 librsvg2-common librsvg2-dev libzstd-dev libzstd1 linux-libc-dev patch zlib1g zlib1g-dev
+2026-12-01 04:20:16,319 INFO Writing dpkg log to /var/log/unattended-upgrades/unattended-upgrades-dpkg.log
+2026-12-01 04:20:24,618 INFO All upgrades installed
+2026-12-01 04:20:24,798 INFO Checking if system is running on battery is skipped. Please install powermgmt-base package to check power status and skip installing updates when the system is running on battery.
+2026-12-01 04:20:24,798 INFO Checking if connection is metered is skipped. Please install python3-gi package to detect metered connections and skip downloading updates.
+2026-12-01 04:20:24,798 INFO Starting unattended upgrades script
+2026-12-01 04:20:24,798 INFO Allowed origins are: origin=Debian,codename=bookworm,label=Debian, origin=Debian,codename=bookworm,label=Debian-Security, origin=Debian,codename=bookworm-security,label=Debian-Security
+2026-12-01 04:20:24,798 INFO Initial blacklist: 
+2026-12-01 04:20:24,798 INFO Initial whitelist (not strict): 
+2026-12-01 04:20:25,214 INFO No packages found that can be upgraded unattended and no pending auto-removals
+2026-12-01 04:20:45,776 INFO Checking if system is running on battery is skipped. Please install powermgmt-base package to check power status and skip installing updates when the system is running on battery.
+2026-12-01 04:20:45,776 INFO Checking if connection is metered is skipped. Please install python3-gi package to detect metered connections and skip downloading updates.
+2026-12-01 04:20:45,776 INFO Starting unattended upgrades script
+2026-12-01 04:20:45,776 INFO Allowed origins are: origin=Debian,codename=bookworm,label=Debian, origin=Debian,codename=bookworm,label=Debian-Security, origin=Debian,codename=bookworm-security,label=Debian-Security
+2026-12-01 04:20:45,776 INFO Initial blacklist: 
+2026-12-01 04:20:45,776 INFO Initial whitelist (not strict): 
+2026-12-01 04:20:46,273 INFO No packages found that can be upgraded unattended and no pending auto-removals

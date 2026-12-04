@@ -24,6 +24,8 @@ runos [command] [flags]
 - `update` - Update the agent to the advertised (or a pinned) version
 - `kubeproxy` - Manage the local HAProxy Kubernetes API proxy
 - `etcd` - Manage etcd cluster membership
+- `maintenance packages` - Move held runtime packages to a newer revision of the same version
+- `maintenance auto-security on|off|status` - Turn the RunOS automatic security updates on or off on this node, or show their state
 - `set-config <key> <value>` - Set and persist a configuration value
 
 ## Available Commands
@@ -118,6 +120,8 @@ sudo runos install
 ```
 
 **Duration:** Installation typically takes 5-15 minutes depending on network speed.
+
+**While it runs:** The node refuses to turn automatic security updates on, and a second install is refused. After an install that did not complete, the node keeps refusing until `runos install` or `runos install k8s` succeeds. See "During a node install" in `docs/maintenance.md`.
 
 **Prerequisites:** Node must be registered first.
 
@@ -584,6 +588,74 @@ sudo runos etcd remove --ip 10.0.0.5
 # Remove a member by ID
 sudo runos etcd remove --id 8e9e05c52164694d
 ```
+
+---
+
+### `maintenance packages`
+
+Move each named package to a newer distribution revision of the upstream
+version that the node already runs, then hold it again.
+
+```bash
+sudo runos maintenance packages [--packages <list>] [--dry-run] [--json]
+```
+
+**Flags:**
+- `--packages` - Comma-separated package list. The default is every package that RunOS holds, except the Kubernetes packages. The list can also name `runc` and `etcd-client`. The command refuses `kubeadm`, `kubelet` and `kubectl`: only a Kubernetes upgrade moves them.
+- `--dry-run` - Report the decision for each package and change nothing.
+- `--json` - Write one JSON result object to standard output.
+
+**The package lock:**
+Another package manager, for example an unattended security install, can hold
+the package lock when the command starts. The command then waits for the lock
+before each `apt-mark` and `apt-get install` call, for at most 600 seconds per
+call. While it waits, it writes one line to standard error when the wait starts
+and one line each 30 seconds:
+
+```
+Waiting for the package lock (/var/lib/dpkg/lock-frontend): 30s so far, at most 10m0s
+```
+
+Past 600 seconds the command stops for that package with the reason
+`lock-timeout`, the status `failed` and a non-zero exit code. It then tries to
+hold the package again, with the same bound. Every `apt-get` call runs with
+`-o DPkg::Lock::Timeout=600`, `DEBIAN_FRONTEND=noninteractive` and
+`NEEDRESTART_MODE=l`, so needrestart lists the services to restart and restarts
+none.
+
+**Result reasons:** `dry-run`, `install-failed`, `install-unverified`,
+`lock-timeout`, `no-candidate`, `not-installed`, `not-newer-revision`,
+`unhold-failed` and `unreadable-version`.
+
+---
+
+### `maintenance auto-security`
+
+Turn the RunOS automatic security updates on or off on this node, or show
+their state. The node agent runs the same code when RunOS sends the
+instruction `SET_AUTOMATIC_SECURITY_UPDATES`.
+
+```bash
+sudo runos maintenance auto-security on [--force-kernel-exclusion=<true|false>] [--json]
+sudo runos maintenance auto-security off [--json]
+runos maintenance auto-security status [--json]
+```
+
+**Subcommands:**
+- `on` - Write the three RunOS policy files, check the merged apt configuration, then unmask the five automatic package units and enable `apt-daily.timer` and `apt-daily-upgrade.timer`.
+- `off` - Stop the two timers, mask the five units, then remove the RunOS policy files.
+- `status` - Print the automatic update state, the policy format, the kernel exclusion, the stored forced value, the GPU probe result and the capability. It changes nothing and does not need root.
+
+**Flags:**
+- `--force-kernel-exclusion` - `on` only. Keep kernel and GPU driver packages out of automatic installs whatever the GPU probe says. Without the flag, `on` keeps the value that the policy file holds, and `false` on a node with no policy file.
+- `--json` - Write one JSON object to standard output.
+
+**Result:** `on` and `off` print the result (`applied`, `refused_set_outside_runos` or `failed`), the state that the node reads after the change, and for `failed` a reason. The exit code is non-zero unless the result is `applied`. After `on` or `off`, the command asks the running agent to send a patch facts report.
+
+**Refusals:** `on` is refused with `node_install_incomplete` while a node install runs, after a node install that did not complete, and on a node with no Kubernetes install. A node whose automatic updates somebody turned on outside RunOS is refused, and nothing on it changes. A file at a RunOS policy path that has no RunOS ownership line is never replaced or removed. `docs/maintenance.md` lists the reason codes.
+
+The cluster setting in RunOS is the authority. When this node differs from the
+setting, RunOS sends its own value again.
 
 ---
 

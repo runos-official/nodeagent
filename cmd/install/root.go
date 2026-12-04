@@ -1,11 +1,7 @@
 package install
 
 import (
-	"github.com/runos-official/nodeagent/agentstream"
-	"github.com/runos-official/nodeagent/backend"
 	"github.com/runos-official/nodeagent/roslog"
-	registernode "github.com/runos-official/nodeagent/uc/install"
-	"github.com/runos-official/nodeagent/uc/sync"
 	"github.com/spf13/cobra"
 )
 
@@ -57,6 +53,10 @@ host before installing.
 The 'wireguard' and 'k8s' subcommands run individual phases for recovery or
 debugging; the top-level 'install' runs all three.
 
+While an install runs, the node refuses to turn automatic security updates on,
+and a second install is refused. After an install that did not complete, the
+node keeps refusing until 'runos install' or 'runos install k8s' succeeds.
+
 For installer scripts and cloud-init, pass --quiet (alias --no-progress) to
 suppress the step banners. The live progress bar already collapses to plain
 log lines automatically when stdout is not a terminal.`,
@@ -75,35 +75,47 @@ log lines automatically when stdout is not a terminal.`,
 	// RunE (not Run) so a failed install propagates a non-zero exit code to the
 	// installer script instead of silently exiting 0.
 	RunE: func(cmd *cobra.Command, args []string) error {
-		defer agentstream.MarkNodePatchFactsAfterInstall()
-		// Install Wireguard
-		banner("Installing WireGuard")
-		if err := registernode.InstallVpn(); err != nil {
-			return roslog.Fail("Install WireGuard", err.Error(),
-				"check connectivity to Nodeward on TCP 9192 and run 'sudo runos preflight', then re-run 'sudo runos install'")
-		}
-
-		// Sync peer so that we can join a cluster
-		banner("Syncing VPN")
-		if err := sync.ForceVpnSync(); err != nil {
-			return roslog.Fail("Sync VPN peers", err.Error(),
-				"verify WireGuard came up ('wg show') and Nodeward is reachable, then re-run 'sudo runos install'")
-		}
-
-		// Install K8s, assuming we now have vpn connectivity to the target peer node to join the cluster.
-		banner("Installing Kubernetes")
-		if err := registernode.K8s(); err != nil {
-			return roslog.Fail("Install Kubernetes", err.Error(),
-				"see /var/log/runos.log and 'journalctl -u runos'; run 'sudo runos preflight' to diagnose, then re-run 'sudo runos install'")
-		}
-
-		// Best-effort completion record. A failure here does not fail the install
-		// (Kubernetes is already up), but the operator should know the completion
-		// was not recorded on Nodeward, so emit a visible warning and keep exit 0.
-		if err := backend.AddNodelog(3, "NodeInstallation", "Installation completed successfully"); err != nil {
-			roslog.E("Error adding nodelog", err)
-			roslog.InstallWarning("Installation completed, but could not record completion to Nodeward; the node will still appear once it reports in")
-		}
-		return nil
+		return runEntryPoint(entryPoint{
+			command:       "runos install",
+			completesNode: true,
+			run:           runFullInstall,
+			completed:     reportCompletion,
+		})
 	},
+}
+
+// runFullInstall runs the three phases of "runos install".
+func runFullInstall(beforeCommands func() error) error {
+	// Install Wireguard
+	banner("Installing WireGuard")
+	if err := installVpn(beforeCommands); err != nil {
+		return stepFailed("Install WireGuard", err,
+			"check connectivity to Nodeward on TCP 9192 and run 'sudo runos preflight', then re-run 'sudo runos install'")
+	}
+
+	// Sync peer so that we can join a cluster
+	banner("Syncing VPN")
+	if err := forceVpnSync(); err != nil {
+		return stepFailed("Sync VPN peers", err,
+			"verify WireGuard came up ('wg show') and Nodeward is reachable, then re-run 'sudo runos install'")
+	}
+
+	// Install K8s, assuming we now have vpn connectivity to the target peer node to join the cluster.
+	banner("Installing Kubernetes")
+	if err := installK8s(beforeCommands); err != nil {
+		return stepFailed("Install Kubernetes", err,
+			"see /var/log/runos.log and 'journalctl -u runos'; run 'sudo runos preflight' to diagnose, then re-run 'sudo runos install'")
+	}
+	return nil
+}
+
+// reportCompletion records the completed install on Nodeward. It is best
+// effort: a failure does not fail the install (Kubernetes is already up), but
+// the operator should know the completion was not recorded, so it emits a
+// visible warning and the command keeps exit 0.
+func reportCompletion() {
+	if err := recordCompletion(); err != nil {
+		roslog.E("Error adding nodelog", err)
+		roslog.InstallWarning("Installation completed, but could not record completion to Nodeward; the node will still appear once it reports in")
+	}
 }

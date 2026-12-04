@@ -1,10 +1,6 @@
 package install
 
 import (
-	"github.com/runos-official/nodeagent/agentstream"
-	"github.com/runos-official/nodeagent/roslog"
-	"github.com/runos-official/nodeagent/uc/install"
-	"github.com/runos-official/nodeagent/uc/sync"
 	"github.com/spf13/cobra"
 )
 
@@ -21,20 +17,28 @@ successful 'runos register'.`,
   sudo runos install k8s`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		defer agentstream.MarkNodePatchFactsAfterInstall()
-		// Sync peer so that we can join a cluster
-		banner("Syncing VPN")
-		if err := sync.ForceVpnSync(); err != nil {
-			return roslog.Fail("Sync VPN peers", err.Error(),
-				"verify WireGuard came up ('wg show') and Nodeward is reachable, then re-run")
-		}
-
-		// Install K8s, assuming we now have vpn connectivity to the target peer node to join the cluster.
-		banner("Installing Kubernetes")
-		if err := install.K8s(); err != nil {
-			return roslog.Fail("Install Kubernetes", err.Error(),
-				"see /var/log/runos.log and 'journalctl -u runos'; run 'sudo runos preflight' to diagnose, then re-run")
-		}
-		return nil
+		return runEntryPoint(entryPoint{
+			command:       "runos install k8s",
+			completesNode: true,
+			run:           runKubernetesPhase,
+		})
 	},
+}
+
+// runKubernetesPhase runs the steps of "runos install k8s".
+func runKubernetesPhase(beforeCommands func() error) error {
+	// Sync peer so that we can join a cluster
+	banner("Syncing VPN")
+	if err := forceVpnSync(); err != nil {
+		return stepFailed("Sync VPN peers", err,
+			"verify WireGuard came up ('wg show') and Nodeward is reachable, then re-run")
+	}
+
+	// Install K8s, assuming we now have vpn connectivity to the target peer node to join the cluster.
+	banner("Installing Kubernetes")
+	if err := installK8s(beforeCommands); err != nil {
+		return stepFailed("Install Kubernetes", err,
+			"see /var/log/runos.log and 'journalctl -u runos'; run 'sudo runos preflight' to diagnose, then re-run")
+	}
+	return nil
 }

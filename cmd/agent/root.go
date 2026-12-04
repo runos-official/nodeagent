@@ -282,6 +282,10 @@ func runAgent() {
 
 	go handleSignals(sigChan, roslog.ReopenLogFile, rootCancel)
 
+	// Once per start: a managed node whose GPU status changed gets its
+	// kernel exclusion rewritten (uc/autosecurity).
+	startAutoSecurityCheck(rootCtx)
+
 	runAgentWith(rootCtx, agentDeps{})
 
 	roslog.I("Agent terminated")

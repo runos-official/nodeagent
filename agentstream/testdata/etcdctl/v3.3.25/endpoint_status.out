@@ -1,0 +1,1 @@
+[{"Endpoint":"https://127.0.0.1:2379","Status":{"header":{"cluster_id":1111111111111111111,"member_id":2222222222222222222,"revision":21,"raft_term":2},"version":"3.6.15","dbSize":20480,"leader":2222222222222222222,"raftIndex":24,"raftTerm":2}}]

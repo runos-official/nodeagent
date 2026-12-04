@@ -309,16 +309,36 @@ func handleInstructionWithSend(instruction *l2sec.ToNodeAgent, send func(*l2sec.
 			progress = &ProgressTagger{}
 		}
 		progress.send = send
-		response, err = handleUpgradeNodeK8s(instruction, progress)
+		// The handler sends its own reply, because the upgrade lock must cover
+		// the send (contract K10). It returns a reply only when it did not.
+		response, err = upgradeNodeK8s(instruction, progress, func(reply *l2sec.FromNodeAgent) {
+			sendFromHandler(instruction, reply, send)
+		})
 
 	case RestartServiceRequestType:
 		response, err = HandleRestartService(instruction)
+
+	case SetAutomaticSecurityUpdatesRequestType:
+		response, err = HandleSetAutomaticSecurityUpdates(instruction)
 
 	default:
 		err = fmt.Errorf("unknown instruction type: %s", instruction.Type)
 	}
 
 	return finalizeInstructionResponse(instruction, response, err)
+}
+
+// sendFromHandler sends the reply of a handler that must send it before it
+// returns, under the same reply contract as a reply that the pool sends.
+func sendFromHandler(instruction *l2sec.ToNodeAgent, reply *l2sec.FromNodeAgent, send func(*l2sec.FromNodeAgent) error) {
+	reply = boundReply(finalizeInstructionResponse(instruction, reply, nil))
+	if err := send(reply); err != nil {
+		// The stream of the instruction ended, or refused the message. The reply
+		// is not sent again on another stream.
+		roslog.E("Error sending response", err, "type", instruction.Type, "tag", instruction.Tag)
+		return
+	}
+	roslog.I("Sent response", "type", instruction.Type, "tag", instruction.Tag)
 }
 
 // finalizeInstructionResponse applies the common reply contract after a handler returns.

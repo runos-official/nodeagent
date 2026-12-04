@@ -40,6 +40,9 @@ type Collector struct {
 	lockHeld func() (bool, string, error)
 	// now reads the clock.
 	now func() time.Time
+	// onset keeps the onset of a pending reboot across passes and agent
+	// restarts.
+	onset *onsetStore
 }
 
 // New returns a Collector that reads the node it runs on.
@@ -51,6 +54,7 @@ func New() *Collector {
 		readDir:  os.ReadDir,
 		lockHeld: packageLockHeld,
 		now:      time.Now,
+		onset:    newOnsetStore(),
 	}
 }
 
@@ -62,8 +66,8 @@ func runArgv(name string, args ...string) (string, error) {
 }
 
 // exec runs one row of the command table, with names appended when the row
-// takes them. It is the ONLY way this package reaches the node, so a command
-// that is not a table row cannot run.
+// takes them. It is the ONLY way this package runs a program on the node, so a
+// command that is not a table row cannot run.
 func (c *Collector) exec(key string, names ...string) (string, error) {
 	row, err := lookupCommand(key)
 	if err != nil {
@@ -85,7 +89,9 @@ func (c *Collector) exec(key string, names ...string) (string, error) {
 // zero or nil value and FieldErrors says why. Collect returns an error only
 // when it cannot produce a record at all.
 func (c *Collector) Collect(opts Options) (Record, error) {
-	var rec Record
+	// The capability is a property of this build, so every record carries it,
+	// also a record in which every read failed.
+	rec := Record{AutoUpdateCapability: AutoUpdateCapability}
 
 	c.collectRunningKernel(&rec)
 	c.collectBootTime(&rec)
@@ -117,6 +123,9 @@ func (c *Collector) Collect(opts Options) (Record, error) {
 	}
 
 	c.collectLastPackageRun(&rec)
+	c.collectLastUnattendedRun(&rec)
+	c.collectGPUPresence(&rec)
+	c.collectBeforeInstall(&rec)
 
 	// A whole second is the resolution the record needs, and it keeps the
 	// RFC 3339 text the same length for every node.
@@ -156,22 +165,9 @@ func (c *Collector) collectReboot(rec *Record) {
 	// never "RunOS does not know".
 	rec.RebootTriggerPackages = []string{}
 
-	info, err := c.stat(pathRebootRequired)
-	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			rec.noteFieldError("rebootRequired", fmt.Sprintf("cannot read %s: %v", pathRebootRequired, err))
-		}
-		// No flag file is a real answer: no reboot is pending. There is then no
-		// onset and no trigger list, and neither is an error.
+	c.collectRebootFlag(rec)
+	if !rec.RebootRequired {
 		return
-	}
-	rec.RebootRequired = true
-
-	since := info.ModTime().UTC()
-	if since.IsZero() {
-		rec.noteFieldError("rebootRequiredSince", fmt.Sprintf("%s has no readable modification time", pathRebootRequired))
-	} else {
-		rec.RebootRequiredSince = &since
 	}
 
 	b, err := c.readFile(pathRebootRequiredPkg)
@@ -184,6 +180,37 @@ func (c *Collector) collectReboot(rec *Record) {
 	if names := parseLines(string(b)); len(names) > 0 {
 		rec.RebootTriggerPackages = names
 	}
+}
+
+// collectRebootFlag fills rebootRequired and rebootRequiredSince. The onset is
+// the earliest one of the current boot (rebootonset.go).
+func (c *Collector) collectRebootFlag(rec *Record) {
+	onsetMu.Lock()
+	defer onsetMu.Unlock()
+
+	info, err := c.stat(pathRebootRequired)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		// No flag file is a real answer: no reboot is pending. There is then no
+		// onset and no trigger list, and neither is an error. The interval of
+		// the stored onset has ended.
+		c.onset.ended()
+		return
+	case err != nil:
+		// The agent does not know whether the interval has ended, so it leaves
+		// the stored onset.
+		rec.noteFieldError("rebootRequired", fmt.Sprintf("cannot read %s: %v", pathRebootRequired, err))
+		return
+	}
+	rec.RebootRequired = true
+
+	flagged := info.ModTime().UTC()
+	if flagged.IsZero() {
+		rec.noteFieldError("rebootRequiredSince", fmt.Sprintf("%s has no readable modification time", pathRebootRequired))
+		return
+	}
+	since := c.onset.pending(flagged)
+	rec.RebootRequiredSince = &since
 }
 
 func (c *Collector) collectInstalledKernels(rec *Record) {
@@ -246,19 +273,40 @@ func (c *Collector) collectHeldPackages(rec *Record) (map[string]bool, bool) {
 }
 
 func (c *Collector) collectUnitState(rec *Record) {
+	c.readUnitState(rec)
+}
+
+// readUnitState fills the automatic update fields of rec and returns the three
+// policy file reads. The second result is false when a unit read or the apt
+// periodic read failed.
+func (c *Collector) readUnitState(rec *Record) ([]policyFile, bool) {
 	rec.AutomaticUpdateUnitState = UnitStateUnknown
+
+	// The policy files are read first and on their own, so the two policy
+	// fields are reported even when a unit read fails.
+	files := make([]policyFile, 0, len(RunOSPolicyPaths))
+	for _, path := range RunOSPolicyPaths {
+		files = append(files, c.readPolicyFile(path))
+	}
+	policyFields(rec, files)
+	kernelPackagesExcluded(rec, files)
 
 	states := make([]unitState, 0, len(automaticUpdateUnits))
 	for _, unit := range automaticUpdateUnits {
 		out, err := c.exec(cmdSystemctlShow, unit)
 		if err != nil {
 			rec.noteFieldError("automaticUpdateUnitState", fmt.Sprintf("systemctl show %s failed: %v", unit, err))
-			return
+			return files, false
 		}
 		st, err := parseUnitState(out)
 		if err != nil {
 			rec.noteFieldError("automaticUpdateUnitState", fmt.Sprintf("systemctl show %s: %v", unit, err))
-			return
+			return files, false
+		}
+		if st.id == "" {
+			// The ownership rule names a unit by its id, so a reply with no Id
+			// line takes the name the collector asked about.
+			st.id = unit
 		}
 		states = append(states, st)
 	}
@@ -266,9 +314,14 @@ func (c *Collector) collectUnitState(rec *Record) {
 	periodicOut, err := c.exec(cmdAptConfigPeriodic)
 	if err != nil {
 		rec.noteFieldError("automaticUpdateUnitState", fmt.Sprintf("apt-config dump APT::Periodic failed: %v", err))
-		return
+		return files, false
 	}
-	rec.AutomaticUpdateUnitState = decideUnitState(states, parseAptConfig(periodicOut))
+	state, reason := decideUnitState(states, parseAptConfig(periodicOut), files)
+	rec.AutomaticUpdateUnitState = state
+	if reason != "" {
+		rec.noteFieldError("automaticUpdateUnitState", reason)
+	}
+	return files, true
 }
 
 // refreshMetadata runs the one writing row, on a slow pass only, and only when

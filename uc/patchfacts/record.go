@@ -2,24 +2,32 @@ package patchfacts
 
 import "time"
 
-// The automatic update unit states. The wire form is snake_case, because the
-// conductor ingest route, the read endpoint and the surfaces all validate and
-// render these exact words (Contract A4 of objective 108's header).
+// The automatic update unit states of contract K1. The wire form is
+// snake_case, because the Nodeward validator, the conductor ingest route, the
+// read endpoint and the surfaces all validate and render these exact words.
 //
-// There is no "managed" state: nothing in any RunOS repository writes an
-// automatic update configuration, so no node can report one.
+// decideUnitState in units.go holds the rule that picks one, in order.
+// runos_managed rests on the RunOS policy files and their ownership line
+// (policy.go), never on the units alone: a node that RunOS enabled and a node
+// that somebody else enabled have the same units.
 const (
 	// UnitStateMasked means every automatic package unit is masked, so nothing
 	// on the node installs a package on its own.
 	UnitStateMasked = "masked"
 
-	// UnitStateEnabledOutsideRunOS means at least one automatic package unit is
-	// loaded and enabled or active, AND the apt periodic settings would make it
-	// install. RunOS leaves such a node alone.
+	// UnitStateEnabledOutsideRunOS means no RunOS policy file exists, at least
+	// one automatic package unit is loaded and enabled or active, AND the apt
+	// periodic settings would make it install. RunOS leaves such a node alone.
 	UnitStateEnabledOutsideRunOS = "enabled_outside_runos"
 
-	// UnitStateUnknown means the collector could not read the unit state or the
-	// periodic settings. It is never reported as a state the node is in.
+	// UnitStateRunOSManaged means the three RunOS policy files are in place
+	// with their ownership lines intact, no automatic unit is masked, the
+	// upgrade timer is enabled, and the apt periodic settings install.
+	UnitStateRunOSManaged = "runos_managed"
+
+	// UnitStateUnknown means the collector could not read the state, or the
+	// node matches no other rule. fieldErrors then names the reason. It is
+	// never reported as a state the node is in.
 	UnitStateUnknown = "unknown"
 )
 
@@ -76,10 +84,12 @@ type Record struct {
 	// reboot-required flag.
 	RebootRequired bool `json:"rebootRequired"`
 
-	// RebootRequiredSince is when the reboot became pending: the modification
-	// time of the reboot-required flag file. The file sits on a memory file
-	// system that the boot clears, so the time is always after the boot and
-	// always on the node's clock.
+	// RebootRequiredSince is when the reboot became pending: the earliest
+	// modification time of the reboot-required flag file that the agent saw in
+	// the current boot (rebootonset.go). A later package run writes the flag
+	// again and does not move this time. It is on the node's clock. It is
+	// normally after the boot, but a backdated flag or a stepped clock gives an
+	// earlier time.
 	//
 	// It is nil when no reboot is pending, or when the flag's time could not be
 	// read. A nil onset makes the server's reboot-pending age nil. The server
@@ -120,8 +130,50 @@ type Record struct {
 	BootTime *time.Time `json:"bootTime"`
 
 	// AutomaticUpdateUnitState is one of UnitStateMasked,
-	// UnitStateEnabledOutsideRunOS or UnitStateUnknown.
+	// UnitStateEnabledOutsideRunOS, UnitStateRunOSManaged or UnitStateUnknown.
 	AutomaticUpdateUnitState string `json:"automaticUpdateUnitState"`
+
+	// AutoUpdateCapability is AutoUpdateCapability of this build, sent on
+	// every record. It is never null.
+	AutoUpdateCapability int `json:"autoUpdateCapability"`
+
+	// AutoUpdatePolicyPresent is true when one or more RunOS policy paths hold
+	// a file with a RunOS ownership line, whatever its digest or format, and
+	// false when none does and every path could be read. It is nil, and the
+	// field is OMITTED from the JSON, when a path could not be read and no
+	// ownership line was found; fieldErrors then says why. Contract K1 refuses
+	// null here, so the field is never sent as null.
+	AutoUpdatePolicyPresent *bool `json:"autoUpdatePolicyPresent,omitempty"`
+
+	// AutoUpdatePolicyVersion is the format number of the RunOS policy files,
+	// when every file with an ownership line carries the same number. It is
+	// null when no file carries one, or when the files disagree.
+	AutoUpdatePolicyVersion *int `json:"autoUpdatePolicyVersion"`
+
+	// KernelPackagesExcluded is the kernel exclusion declaration of a valid
+	// RunOS apt policy file (policy.go). It is null when no such file exists,
+	// and null with a field error when the file exists but is not valid or
+	// carries no declaration.
+	KernelPackagesExcluded *bool `json:"kernelPackagesExcluded"`
+
+	// GPUPresence is GPUPresent, GPUAbsent or GPUUnknown, from the PCI probe
+	// of gpu.go. It is never null; unknown carries a field error.
+	GPUPresence string `json:"gpuPresence"`
+
+	// LastUnattendedRunAt is when the newest finished run of the
+	// unattended-upgrade program ended, from its own log (unattended.go), in
+	// UTC and whole seconds. It and LastUnattendedRunResult are null together:
+	// with no field error when the program has finished no run, with one on
+	// lastUnattendedRunAt when the log cannot be read.
+	LastUnattendedRunAt *time.Time `json:"lastUnattendedRunAt"`
+
+	// LastUnattendedRunResult is RunSucceeded or RunFailed for that run.
+	LastUnattendedRunResult *string `json:"lastUnattendedRunResult"`
+
+	// AutomaticUpdatesBeforeInstall is the automatic update state that
+	// `runos install` recorded before it changed the node
+	// (beforeinstall.go). It is null when no install recorded one.
+	AutomaticUpdatesBeforeInstall *string `json:"automaticUpdatesBeforeInstall"`
 
 	// HeldPackages are the packages held with apt-mark hold, with the version
 	// each is held at, sorted by name.

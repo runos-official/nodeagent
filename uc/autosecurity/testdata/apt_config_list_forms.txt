@@ -1,0 +1,64 @@
+===== named
+Unattended-Upgrade::Allowed-Origins "";
+Unattended-Upgrade::Allowed-Origins:: "${distro_id}:${distro_codename}-security";
+Unattended-Upgrade::Allowed-Origins::updates "${distro_id}:${distro_codename}-updates";
+Unattended-Upgrade::Package-Blacklist "";
+Unattended-Upgrade::Package-Blacklist:: "kubelet$";
+#value_list Unattended-Upgrade::Allowed-Origins ["${distro_id}:${distro_codename}-security", "${distro_id}:${distro_codename}-updates"]
+#value_list Unattended-Upgrade::Origins-Pattern []
+#value_list Unattended-Upgrade::Package-Blacklist ["kubelet$"]
+===== indexed
+Unattended-Upgrade::Allowed-Origins "";
+Unattended-Upgrade::Allowed-Origins:: "${distro_id}:${distro_codename}-security";
+Unattended-Upgrade::Package-Blacklist "";
+Unattended-Upgrade::Package-Blacklist:: "kubelet$";
+Unattended-Upgrade::Origins-Pattern "";
+Unattended-Upgrade::Origins-Pattern::0 "origin=Ubuntu,archive=noble-updates";
+#value_list Unattended-Upgrade::Allowed-Origins ["${distro_id}:${distro_codename}-security"]
+#value_list Unattended-Upgrade::Origins-Pattern ["origin=Ubuntu,archive=noble-updates"]
+#value_list Unattended-Upgrade::Package-Blacklist ["kubelet$"]
+===== blocknamed
+Unattended-Upgrade::Allowed-Origins "";
+Unattended-Upgrade::Allowed-Origins:: "${distro_id}:${distro_codename}-security";
+Unattended-Upgrade::Package-Blacklist "";
+Unattended-Upgrade::Package-Blacklist:: "kubelet$";
+Unattended-Upgrade::Origins-Pattern "";
+Unattended-Upgrade::Origins-Pattern::custom "origin=Ubuntu,archive=noble-updates";
+#value_list Unattended-Upgrade::Allowed-Origins ["${distro_id}:${distro_codename}-security"]
+#value_list Unattended-Upgrade::Origins-Pattern ["origin=Ubuntu,archive=noble-updates"]
+#value_list Unattended-Upgrade::Package-Blacklist ["kubelet$"]
+===== scalarpat
+Unattended-Upgrade::Allowed-Origins "";
+Unattended-Upgrade::Allowed-Origins:: "${distro_id}:${distro_codename}-security";
+Unattended-Upgrade::Package-Blacklist "";
+Unattended-Upgrade::Package-Blacklist:: "kubelet$";
+Unattended-Upgrade::Origins-Pattern "origin=Ubuntu,archive=noble-updates";
+#value_list Unattended-Upgrade::Allowed-Origins ["${distro_id}:${distro_codename}-security"]
+#value_list Unattended-Upgrade::Origins-Pattern []
+#value_list Unattended-Upgrade::Package-Blacklist ["kubelet$"]
+===== scalarorig
+Unattended-Upgrade::Allowed-Origins "${distro_id}:${distro_codename}-updates";
+Unattended-Upgrade::Allowed-Origins:: "${distro_id}:${distro_codename}-security";
+Unattended-Upgrade::Package-Blacklist "";
+Unattended-Upgrade::Package-Blacklist:: "kubelet$";
+#value_list Unattended-Upgrade::Allowed-Origins ["${distro_id}:${distro_codename}-security"]
+#value_list Unattended-Upgrade::Origins-Pattern []
+#value_list Unattended-Upgrade::Package-Blacklist ["kubelet$"]
+===== scalarbl
+Unattended-Upgrade::Allowed-Origins "";
+Unattended-Upgrade::Allowed-Origins:: "${distro_id}:${distro_codename}-security";
+Unattended-Upgrade::Package-Blacklist "foo";
+Unattended-Upgrade::Package-Blacklist:: "kubelet$";
+#value_list Unattended-Upgrade::Allowed-Origins ["${distro_id}:${distro_codename}-security"]
+#value_list Unattended-Upgrade::Origins-Pattern []
+#value_list Unattended-Upgrade::Package-Blacklist ["kubelet$"]
+===== deep
+Unattended-Upgrade::Allowed-Origins "";
+Unattended-Upgrade::Allowed-Origins:: "${distro_id}:${distro_codename}-security";
+Unattended-Upgrade::Allowed-Origins::x "";
+Unattended-Upgrade::Allowed-Origins::x::y "deep";
+Unattended-Upgrade::Package-Blacklist "";
+Unattended-Upgrade::Package-Blacklist:: "kubelet$";
+#value_list Unattended-Upgrade::Allowed-Origins ["${distro_id}:${distro_codename}-security", ""]
+#value_list Unattended-Upgrade::Origins-Pattern []
+#value_list Unattended-Upgrade::Package-Blacklist ["kubelet$"]

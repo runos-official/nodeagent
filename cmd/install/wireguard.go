@@ -1,10 +1,6 @@
 package install
 
 import (
-	"github.com/runos-official/nodeagent/agentstream"
-	"github.com/runos-official/nodeagent/roslog"
-	registernode "github.com/runos-official/nodeagent/uc/install"
-	"github.com/runos-official/nodeagent/uc/sync"
 	"github.com/spf13/cobra"
 )
 
@@ -21,20 +17,24 @@ successful 'runos register'.`,
   sudo runos install wireguard`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		defer agentstream.MarkNodePatchFactsAfterInstall()
-		// Install Wireguard
-		banner("Installing WireGuard")
-		if err := registernode.InstallVpn(); err != nil {
-			return roslog.Fail("Install WireGuard", err.Error(),
-				"check connectivity to Nodeward on TCP 9192 and run 'sudo runos preflight', then re-run")
-		}
-
-		// Sync peer so that we can join a cluster
-		banner("Syncing VPN")
-		if err := sync.ForceVpnSync(); err != nil {
-			return roslog.Fail("Sync VPN peers", err.Error(),
-				"verify WireGuard came up ('wg show') and Nodeward is reachable, then re-run")
-		}
-		return nil
+		return runEntryPoint(entryPoint{command: "runos install wireguard", run: runWireguardPhase})
 	},
+}
+
+// runWireguardPhase runs the steps of "runos install wireguard".
+func runWireguardPhase(beforeCommands func() error) error {
+	// Install Wireguard
+	banner("Installing WireGuard")
+	if err := installVpn(beforeCommands); err != nil {
+		return stepFailed("Install WireGuard", err,
+			"check connectivity to Nodeward on TCP 9192 and run 'sudo runos preflight', then re-run")
+	}
+
+	// Sync peer so that we can join a cluster
+	banner("Syncing VPN")
+	if err := forceVpnSync(); err != nil {
+		return stepFailed("Sync VPN peers", err,
+			"verify WireGuard came up ('wg show') and Nodeward is reachable, then re-run")
+	}
+	return nil
 }

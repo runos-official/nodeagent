@@ -1,0 +1,19 @@
+{
+  "success": false,
+  "message": "kubelet/kubectl install failed: exit status 100 (E: broken)",
+  "previousVersion": "1.35.4",
+  "newVersion": "",
+  "failedStep": "kubelet_package",
+  "changesMade": true,
+  "kubeadmBackupDir": "/ROOT/etc/kubernetes/tmp/kubeadm-backup-manifests-2026-12-01-08-00-05",
+  "preUpgradeSnapshot": {
+    "path": "/ROOT/var/lib/runos/etcd-snapshots/pre-upgrade.db",
+    "takenAt": "2026-12-01T08:00:00Z",
+    "revision": 1005,
+    "hash": "3456789012",
+    "totalKey": 812,
+    "sizeBytes": 4190208,
+    "retained": false,
+    "targetVersion": "1.35.9"
+  }
+}

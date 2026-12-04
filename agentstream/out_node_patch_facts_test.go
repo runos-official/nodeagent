@@ -75,11 +75,19 @@ func TestNodePatchFactsMessageRoundTripsEveryField(t *testing.T) {
 	}
 	sort.Strings(gotFields)
 	wantFields := []string{
-		"automaticUpdateUnitState", "bootTime", "collectedAt", "fieldErrors",
-		"heldPackages", "installedKernels", "lastPackageRunAt", "newestInstalledKernel",
+		"autoUpdateCapability", "autoUpdatePolicyPresent", "autoUpdatePolicyVersion",
+		"automaticUpdateUnitState", "automaticUpdatesBeforeInstall", "bootTime",
+		"collectedAt", "fieldErrors", "gpuPresence", "heldPackages",
+		"installedKernels", "kernelPackagesExcluded", "lastPackageRunAt",
+		"lastUnattendedRunAt", "lastUnattendedRunResult", "newestInstalledKernel",
 		"packageMetadataAgeSeconds", "packageMetadataSource", "rebootRequired",
 		"rebootRequiredSince", "rebootTriggerPackages", "runningKernel",
 		"securityUpdateCount", "securityUpdatePackages", "securityUpdatesStale",
+	}
+	// 25 fields: the 17 of the first record, the capability and the two
+	// policy fields, and the five fields that complete contract K1.
+	if len(wantFields) != 25 {
+		t.Fatalf("the pinned list holds %d fields, want 25", len(wantFields))
 	}
 	if !reflect.DeepEqual(gotFields, wantFields) {
 		t.Errorf("message fields = %v, want exactly %v", gotFields, wantFields)

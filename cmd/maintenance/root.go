@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/runos-official/nodeagent/commons"
 	"github.com/runos-official/nodeagent/roslog"
@@ -23,6 +25,7 @@ const (
 	reasonDryRun            = "dry-run"
 	reasonInstallFailed     = "install-failed"
 	reasonInstallUnverified = "install-unverified"
+	reasonLockTimeout       = "lock-timeout"
 	reasonNoCandidate       = "no-candidate"
 	reasonNotInstalled      = "not-installed"
 	reasonNotNewerRevision  = "not-newer-revision"
@@ -60,13 +63,49 @@ type packageReport struct {
 	Packages []packageResult `json:"packages"`
 }
 
-type systemPackageRunner struct{}
+// systemPackageRunner runs the package commands on the node. exec runs one
+// command with extra environment; lockWait waits for the package lock around
+// the commands that take it (apt-mark hold and unhold, apt-get install).
+type systemPackageRunner struct {
+	exec     func(env []string, name string, args ...string) (string, error)
+	lockWait commons.PackageLockWait
+}
 
-func (systemPackageRunner) command(name string, args ...string) (string, error) {
+// newSystemPackageRunner returns the runner of the node. It writes one wait
+// line to stderr when a command starts to wait for the package lock, and one
+// each 30 seconds after that.
+func newSystemPackageRunner(stderr io.Writer) systemPackageRunner {
+	return systemPackageRunner{
+		exec: execPackageCommand,
+		lockWait: commons.NewPackageLockWait(func(lock string, waited time.Duration) {
+			if lock == "" {
+				lock = "held by another process"
+			}
+			fmt.Fprintf(stderr, "Waiting for the package lock (%s): %s so far, at most %s\n",
+				lock, waited.Round(time.Second), commons.PackageLockCeiling)
+		}),
+	}
+}
+
+func execPackageCommand(env []string, name string, args ...string) (string, error) {
 	cmd := exec.Command(name, args...)
-	cmd.Env = append(os.Environ(), "LC_ALL=C", "DEBIAN_FRONTEND=noninteractive")
+	cmd.Env = append(os.Environ(), env...)
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
+}
+
+// packageCommandEnv is the environment of every package command: the C locale,
+// so the parsers read apt's English output, and the controlled apt-get
+// environment.
+var packageCommandEnv = append([]string{"LC_ALL=C"}, commons.AptGetEnv...)
+
+func (r systemPackageRunner) command(name string, args ...string) (string, error) {
+	return r.exec(packageCommandEnv, name, args...)
+}
+
+// lockedCommand runs a command that takes a package lock through the lock wait.
+func (r systemPackageRunner) lockedCommand(name string, args ...string) (string, error) {
+	return r.lockWait.Run(func() (string, error) { return r.command(name, args...) })
 }
 
 func (r systemPackageRunner) installedVersion(name string) (string, bool, error) {
@@ -120,7 +159,7 @@ func (r systemPackageRunner) setHold(name string, hold bool) error {
 	if hold {
 		action = "hold"
 	}
-	out, err := r.command("apt-mark", action, name)
+	out, err := r.lockedCommand("apt-mark", action, name)
 	if err != nil {
 		return fmt.Errorf("apt-mark %s %s: %w: %s", action, name, err, out)
 	}
@@ -128,7 +167,7 @@ func (r systemPackageRunner) setHold(name string, hold bool) error {
 }
 
 func (r systemPackageRunner) installVersion(name, version string) error {
-	out, err := r.command("apt-get", "install", "--yes", "--only-upgrade", "--no-remove", name+"="+version)
+	out, err := r.lockedCommand("apt-get", commons.AptGetArgs("install", "--yes", "--only-upgrade", "--no-remove", name+"="+version)...)
 	if err != nil {
 		return fmt.Errorf("apt-get install %s: %w: %s", name, err, out)
 	}
@@ -255,13 +294,21 @@ func runPackage(runner packageRunner, name string, dryRun bool) (result packageR
 	}()
 
 	if err := runner.setHold(name, false); err != nil {
-		result.Reason = reasonUnholdFailed
 		result.diagnostic = err.Error()
+		if errors.Is(err, commons.ErrPackageLockTimeout) {
+			result.Reason = reasonLockTimeout
+			return result, fmt.Errorf("release the hold on %s: %w", name, err)
+		}
+		result.Reason = reasonUnholdFailed
 		return result, nil
 	}
 	if err := runner.installVersion(name, candidate); err != nil {
-		result.Reason = reasonInstallFailed
 		result.diagnostic = err.Error()
+		if errors.Is(err, commons.ErrPackageLockTimeout) {
+			result.Reason = reasonLockTimeout
+			return result, fmt.Errorf("install %s: %w", name, err)
+		}
+		result.Reason = reasonInstallFailed
 		return result, nil
 	}
 	actual, present, err := runner.installedVersion(name)
@@ -346,6 +393,7 @@ func newRootCmd(runner packageRunner) *cobra.Command {
 	packagesCmd.Flags().BoolVar(&dryRun, "dry-run", false, "Report decisions without changing packages")
 	packagesCmd.Flags().BoolVar(&jsonOutput, "json", false, "Emit one JSON result object")
 	root.AddCommand(packagesCmd)
+	root.AddCommand(newAutoSecurityCmd(defaultAutoSecurityDeps))
 	return root
 }
 
@@ -365,4 +413,4 @@ func writeReport(cmd *cobra.Command, report packageReport, jsonOutput bool) erro
 }
 
 // RootCmd is the maintenance command registered by the node agent CLI.
-var RootCmd = newRootCmd(systemPackageRunner{})
+var RootCmd = newRootCmd(newSystemPackageRunner(os.Stderr))

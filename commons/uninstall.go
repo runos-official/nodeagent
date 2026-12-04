@@ -349,6 +349,11 @@ func Uninstall(full bool) error {
 	critical("wipe /etc/kubernetes", "rm -rf /etc/kubernetes; [ ! -e /etc/kubernetes ]")
 	critical("wipe /var/lib/kubelet", "timeout -k 5 60 sh -c '"+kubeletLazyUnmount+"' || true; rm -rf /var/lib/kubelet; [ ! -e /var/lib/kubelet ]")
 	critical("wipe /var/lib/etcd", "rm -rf /var/lib/etcd; [ ! -e /var/lib/etcd ]")
+	// The pre-upgrade etcd snapshot holds the same secrets as the etcd data. The
+	// upgrade outcome record goes with it.
+	for _, s := range upgradeDataWipeSteps() {
+		critical(s.label, s.command)
+	}
 	step("rm -rf ~/.kube || true")
 	// CNI configurations (best-effort)
 	step("rm -rf /etc/cni || true")
@@ -486,4 +491,38 @@ func Uninstall(full bool) error {
 		return fmt.Errorf("partial uninstall: %d load-bearing step(s) failed: %v", len(failed), failed)
 	}
 	return nil
+}
+
+// K8sUpgradeRecordDir holds the outcome record of the Kubernetes upgrade
+// (contract K10).
+const K8sUpgradeRecordDir = "/var/lib/runos/k8s-upgrade"
+
+// K8sUpgradeRecordWipeStep is the load-bearing uninstall step that removes the
+// upgrade outcome record folder and proves it is gone. A record that stays would
+// describe an upgrade of a cluster that the node left.
+func K8sUpgradeRecordWipeStep(dir string) (label, command string) {
+	return "wipe " + dir, "rm -rf " + dir + "; [ ! -e " + dir + " ]"
+}
+
+type criticalCleanup struct{ label, command string }
+
+// upgradeDataWipeSteps are the load-bearing steps that remove what the
+// Kubernetes upgrade keeps on a node.
+func upgradeDataWipeSteps() []criticalCleanup {
+	snapshotLabel, snapshotCommand := EtcdSnapshotWipeStep(EtcdSnapshotDir)
+	recordLabel, recordCommand := K8sUpgradeRecordWipeStep(K8sUpgradeRecordDir)
+	return []criticalCleanup{{snapshotLabel, snapshotCommand}, {recordLabel, recordCommand}}
+}
+
+// EtcdSnapshotDir holds the etcd snapshot that the Kubernetes upgrade takes on a
+// control plane before it changes anything (contract K7). The snapshot holds
+// every secret of the cluster.
+const EtcdSnapshotDir = "/var/lib/runos/etcd-snapshots"
+
+// EtcdSnapshotWipeStep is the load-bearing uninstall step that removes the
+// pre-upgrade etcd snapshot folder and proves it is gone. A node that leaves a
+// cluster must not keep the secrets of that cluster, and this is the only
+// place that deletes the snapshot.
+func EtcdSnapshotWipeStep(dir string) (label, command string) {
+	return "wipe " + dir, "rm -rf " + dir + "; [ ! -e " + dir + " ]"
 }

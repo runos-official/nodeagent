@@ -26,6 +26,20 @@ type upgradeRecorder struct {
 	target   string
 	commands []string
 	files    map[string]string
+
+	// The node the recorder stands for. root holds every node path the
+	// upgrade reads or writes. worker leaves out the control plane manifests.
+	root   string
+	worker bool
+	// kubeadmInstalled is the dpkg version of kubeadm; empty means the target.
+	kubeadmInstalled string
+	// endpointStatus and snapshotStatus replace the etcdctl answers when set.
+	endpointStatus string
+	snapshotStatus string
+	freeBytes      uint64
+	saves          int
+	// inject, when set, answers a recorded command instead of the recorder.
+	inject func(command string) (string, error, bool)
 }
 
 func captureUpgradePatchFacts(t *testing.T) <-chan patchfacts.Options {
@@ -60,6 +74,21 @@ func requireImmediateUpgradePatchFacts(t *testing.T, collected <-chan patchfacts
 
 func (r *upgradeRecorder) answer(command string) string {
 	switch {
+	case strings.HasPrefix(command, "argv: dpkg-query") && strings.Contains(command, "[kubeadm]"):
+		if r.kubeadmInstalled != "" {
+			return r.kubeadmInstalled
+		}
+		return r.target + "-1.1"
+	case strings.HasPrefix(command, "argv: etcdctl") && strings.Contains(command, "[endpoint] [status]"):
+		if r.endpointStatus != "" {
+			return r.endpointStatus
+		}
+		return fakeEndpointStatus
+	case strings.HasPrefix(command, "argv: etcdctl") && strings.Contains(command, "[snapshot] [status]"):
+		if r.snapshotStatus != "" {
+			return r.snapshotStatus
+		}
+		return fakeSnapshotStatus
 	case strings.Contains(command, "kubeletVersion"):
 		return "v" + r.target
 	case strings.Contains(command, `"Ready"`):
@@ -76,6 +105,11 @@ func (r *upgradeRecorder) answer(command string) string {
 
 func (r *upgradeRecorder) record(command string) (string, error) {
 	r.commands = append(r.commands, command)
+	if r.inject != nil {
+		if out, err, ok := r.inject(command); ok {
+			return out, err
+		}
+	}
 	return r.answer(command), nil
 }
 
@@ -83,6 +117,10 @@ func (r *upgradeRecorder) record(command string) (string, error) {
 func (r *upgradeRecorder) install(t *testing.T) {
 	t.Helper()
 	r.files = map[string]string{}
+	if r.root == "" {
+		r.root = t.TempDir()
+	}
+	prepareUpgradeRoot(t, r)
 	saved := saveUpgradeRunners()
 	t.Cleanup(func() { restoreUpgradeRunners(saved) })
 	installUpgradeRecorder(r)
@@ -185,8 +223,14 @@ func TestUpgradeNodeK8sRefusesARepoVersionForAnotherMinor(t *testing.T) {
 	}
 }
 
+// etcdTLS is the recorded form of the etcdctl client flags for the local member.
+const etcdTLS = "[--endpoints=https://127.0.0.1:2379] [--cacert=/etc/kubernetes/pki/etcd/ca.crt] " +
+	"[--cert=/etc/kubernetes/pki/etcd/server.crt] [--key=/etc/kubernetes/pki/etcd/server.key] [--dial-timeout=5s]"
+
 // A valid request from nodeward runs the same steps as before, with each
-// request value passed as one argument or as one quoted shell word.
+// request value passed as one argument or as one quoted shell word. On a
+// control plane the snapshot calls and the facts writes are the only
+// additions (T10).
 func TestUpgradeNodeK8sRunsTheExpectedCommandsForAValidRequest(t *testing.T) {
 	collected := captureUpgradePatchFacts(t)
 
@@ -206,27 +250,33 @@ func TestUpgradeNodeK8sRunsTheExpectedCommandsForAValidRequest(t *testing.T) {
 	want := []string{
 		"sh: kubelet --version",
 		"argv: curl [-sS] [-o] [/dev/null] [https://pkgs.k8s.io]",
+		"argv: etcdctl " + etcdTLS + " [--command-timeout=30s] [--write-out=json] [endpoint] [status]",
+		"argv: etcdctl " + etcdTLS + " [--command-timeout=5m0s] [snapshot] [save] [" + rec.snapshotFile() + ".new]",
+		"argv: etcdctl [--write-out=json] [snapshot] [status] [" + rec.snapshotFile() + ".new]",
+		"facts: reached=false completed=false",
 		"argv: mkdir [-p] [/etc/apt/keyrings]",
 		"argv: curl [-fsSL] [https://pkgs.k8s.io/core:/stable:/v1.35/deb/Release.key] [-o] [/tmp/kubernetes-release.key]",
 		"argv: gpg [--batch] [--yes] [--dearmor] [-o] [/etc/apt/keyrings/kubernetes-apt-keyring.gpg] [/tmp/kubernetes-release.key]",
 		"write: /etc/apt/sources.list.d/kubernetes.list",
-		"sh: apt-get update",
-		"sh: " + commons.AptMarkInstalledCommand("unhold", commons.UpgradeMovedPackages),
+		"sh: " + commons.AptGetShell("update"),
+		"sh: " + commons.AptMarkPresentCommand("unhold", commons.UpgradeMovedPackages),
 		"sh: apt-mark unhold kubeadm",
-		"sh: apt-get install -y 'kubeadm=1.35.9-*'",
+		"sh: " + commons.AptGetShell("install -y 'kubeadm=1.35.9-*'"),
 		"sh: apt-mark hold kubeadm",
+		"facts: reached=true completed=false",
 		"argv: kubeadm [upgrade] [apply] [v1.35.9] [--yes]",
 		"sh: apt-mark unhold kubelet kubectl",
-		"sh: apt-get install -y 'kubelet=1.35.9-*' 'kubectl=1.35.9-*'",
+		"sh: " + commons.AptGetShell("install -y 'kubelet=1.35.9-*' 'kubectl=1.35.9-*'"),
 		"sh: apt-mark hold kubelet kubectl",
 		"sh: dpkg-query -W -f='${Version}' containerd",
-		"sh: apt-get install -y 'containerd=2.2.2-*'",
-		"sh: " + commons.AptMarkInstalledCommand("hold", commons.UpgradeMovedPackages),
+		"sh: " + commons.AptGetShell("install -y 'containerd=2.2.2-*'"),
+		"sh: " + commons.AptMarkPresentCommand("hold", commons.UpgradeMovedPackages),
 		"sh: helm version --short --client",
 		"sh: curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | DESIRED_VERSION='v3.22.1' bash",
 		"sh: systemctl daemon-reload && systemctl restart kubelet",
 		"argv: kubectl [get] [node] [node-a] [-o] [jsonpath={.status.nodeInfo.kubeletVersion}]",
 		`argv: kubectl [get] [node] [node-a] [-o] [jsonpath={.status.conditions[?(@.type=="Ready")].status}]`,
+		"facts: reached=true completed=true",
 	}
 	if strings.Join(rec.commands, "\n") != strings.Join(want, "\n") {
 		t.Errorf("commands:\n%s\nwant:\n%s", strings.Join(rec.commands, "\n"), strings.Join(want, "\n"))
@@ -306,8 +356,8 @@ func TestUpgradeNodeK8sReleasesAndRestoresTheRuntimeHolds(t *testing.T) {
 	if !upgradeResult(t, resp).Success {
 		t.Fatalf("upgrade failed: %+v", upgradeResult(t, resp))
 	}
-	unhold := "sh: " + commons.AptMarkInstalledCommand("unhold", commons.UpgradeMovedPackages)
-	hold := "sh: " + commons.AptMarkInstalledCommand("hold", commons.UpgradeMovedPackages)
+	unhold := "sh: " + commons.AptMarkPresentCommand("unhold", commons.UpgradeMovedPackages)
+	hold := "sh: " + commons.AptMarkPresentCommand("hold", commons.UpgradeMovedPackages)
 	idx := func(want string) []int {
 		var at []int
 		for i, c := range rec.commands {
@@ -320,10 +370,10 @@ func TestUpgradeNodeK8sReleasesAndRestoresTheRuntimeHolds(t *testing.T) {
 	firstInstall := -1
 	containerdInstall := -1
 	for i, c := range rec.commands {
-		if strings.HasPrefix(c, "sh: apt-get install") && firstInstall < 0 {
+		if strings.HasPrefix(c, "sh: "+commons.AptGetShell("install")) && firstInstall < 0 {
 			firstInstall = i
 		}
-		if strings.HasPrefix(c, "sh: apt-get install -y 'containerd=") {
+		if strings.HasPrefix(c, "sh: "+commons.AptGetShell("install -y 'containerd=")) {
 			containerdInstall = i
 		}
 	}
@@ -348,9 +398,9 @@ func TestUpgradeNodeK8sHoldsAgainWhenContainerdIsAlreadyAtTarget(t *testing.T) {
 	if !upgradeResult(t, resp).Success {
 		t.Fatalf("upgrade failed: %+v", upgradeResult(t, resp))
 	}
-	hold := "sh: " + commons.AptMarkInstalledCommand("hold", commons.UpgradeMovedPackages)
+	hold := "sh: " + commons.AptMarkPresentCommand("hold", commons.UpgradeMovedPackages)
 	for _, c := range rec.commands {
-		if strings.HasPrefix(c, "sh: apt-get install -y 'containerd=") {
+		if strings.HasPrefix(c, "sh: "+commons.AptGetShell("install -y 'containerd=")) {
 			t.Fatalf("containerd must not be installed when already at target: %q", rec.commands)
 		}
 	}
@@ -371,7 +421,7 @@ func TestUpgradeNodeK8sRestoresTheHoldWhenTheUpgradeFails(t *testing.T) {
 	rec.install(t)
 	record := upgradeRunShell
 	upgradeRunShell = func(c string) (string, error) {
-		if strings.Contains(c, "apt-get install -y 'kubeadm=") {
+		if strings.Contains(c, commons.AptGetShell("install -y 'kubeadm=")) {
 			rec.commands = append(rec.commands, "sh: "+c)
 			return "E: unable to locate package", errFakeApt
 		}
@@ -381,7 +431,7 @@ func TestUpgradeNodeK8sRestoresTheHoldWhenTheUpgradeFails(t *testing.T) {
 	if upgradeResult(t, resp).Success {
 		t.Fatal("expected the upgrade to fail")
 	}
-	hold := "sh: " + commons.AptMarkInstalledCommand("hold", commons.UpgradeMovedPackages)
+	hold := "sh: " + commons.AptMarkPresentCommand("hold", commons.UpgradeMovedPackages)
 	if last := rec.commands[len(rec.commands)-1]; last != hold {
 		t.Fatalf("the last command must put the hold back, got %q", last)
 	}
@@ -405,7 +455,7 @@ func TestUpgradeNodeK8sStopsWhenTheHoldCannotBeReleased(t *testing.T) {
 		t.Fatal("expected the upgrade to fail")
 	}
 	for _, c := range rec.commands {
-		if strings.HasPrefix(c, "sh: apt-get install") {
+		if strings.HasPrefix(c, "sh: "+commons.AptGetShell("install")) {
 			t.Fatalf("nothing may be installed after a failed unhold: %q", rec.commands)
 		}
 	}
@@ -425,10 +475,21 @@ func fakeAptMarkShell(t *testing.T, failFor ...string) (func(string) (string, er
 	t.Helper()
 	dir := t.TempDir()
 	logFile := filepath.Join(dir, "apt-mark.log")
+	// The node starts with every RunOS package held. showhold prints the
+	// selections and is not logged.
+	heldFile := filepath.Join(dir, "held")
+	held := append(append([]string{}, commons.UpgradeMovedPackages...), commons.KubernetesHeldPackages...)
+	if err := os.WriteFile(heldFile, []byte(strings.Join(held, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	scripts := map[string]string{
 		"dpkg-query": "#!/bin/sh\nprintf installed\n",
-		"apt-mark": "#!/bin/sh\necho \"$@\" >> " + logFile + "\n" +
-			"case \" " + strings.Join(failFor, " ") + " \" in *\" $2 \"*) exit 100;; esac\nexit 0\n",
+		"apt-mark": "#!/bin/sh\n" +
+			"if [ \"$1\" = showhold ]; then cat " + heldFile + "; exit 0; fi\n" +
+			"echo \"$@\" >> " + logFile + "\n" +
+			"case \" " + strings.Join(failFor, " ") + " \" in *\" $2 \"*) exit 100;; esac\n" +
+			"grep -vx \"$2\" " + heldFile + " > " + heldFile + ".new; mv " + heldFile + ".new " + heldFile + "\n" +
+			"if [ \"$1\" = hold ]; then echo \"$2\" >> " + heldFile + "; fi\nexit 0\n",
 	}
 	for name, body := range scripts {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
@@ -465,7 +526,7 @@ func TestUpgradeNodeK8sHoldsContainerdAgainWhenALaterUnholdFails(t *testing.T) {
 		t.Fatal("expected the upgrade to fail")
 	}
 	for _, c := range rec.commands {
-		if strings.HasPrefix(c, "sh: apt-get install") {
+		if strings.HasPrefix(c, "sh: "+commons.AptGetShell("install")) {
 			t.Fatalf("nothing may be installed after a failed unhold: %q", rec.commands)
 		}
 	}

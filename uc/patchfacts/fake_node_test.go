@@ -9,6 +9,13 @@ import (
 	"time"
 )
 
+// testRunRoot holds one folder per fake node for the onset state file and the
+// boot id file, so no test touches /run of the machine it runs on.
+var testRunRoot string
+
+// testBootID is the boot id of a fake node until a test sets another one.
+const testBootID = "boot-a"
+
 // TestMain pins the test process to UTC.
 //
 // The apt history log carries LOCAL times, which is apt's own choice, so the
@@ -16,7 +23,14 @@ import (
 // expected times and the shared record fixture the same on every machine.
 func TestMain(m *testing.M) {
 	time.Local = time.UTC
-	os.Exit(m.Run())
+	root, err := os.MkdirTemp("", "patchfacts-run-*")
+	if err != nil {
+		panic(err)
+	}
+	testRunRoot = root
+	code := m.Run()
+	_ = os.RemoveAll(root)
+	os.Exit(code)
 }
 
 // fakeNode is a node made of captured command output and file contents. Every
@@ -54,8 +68,16 @@ type fakeNode struct {
 	lockErr    error
 
 	files    map[string]string
+	fileErrs map[string]error
 	modTimes map[string]time.Time
+	statErrs map[string]error
 	dirs     map[string][]fakeDirEntry
+
+	// runDir holds the onset state folder and the boot id file of this node.
+	// It outlives a collector, as /run outlives an agent restart.
+	runDir string
+	// warnings are the log warnings of the onset store.
+	warnings []string
 
 	now time.Time
 
@@ -94,6 +116,49 @@ func notExist(path string) error {
 	return &fs.PathError{Op: "stat", Path: path, Err: fs.ErrNotExist}
 }
 
+func (n *fakeNode) onsetPath() string {
+	return filepath.Join(n.runDir, "runos", "reboot-required-onset.json")
+}
+
+func (n *fakeNode) bootIDPath() string { return filepath.Join(n.runDir, "boot_id") }
+
+func (n *fakeNode) setBootID(t *testing.T, id string) {
+	t.Helper()
+	if err := os.WriteFile(n.bootIDPath(), []byte(id+"\n"), 0o644); err != nil {
+		t.Fatalf("write the boot id: %v", err)
+	}
+}
+
+// makeRunDir gives the node its onset state folder and its boot id, once.
+func (n *fakeNode) makeRunDir() {
+	if n.runDir != "" {
+		return
+	}
+	dir, err := os.MkdirTemp(testRunRoot, "node-*")
+	if err != nil {
+		panic(err)
+	}
+	n.runDir = dir
+	if err := os.Mkdir(filepath.Dir(n.onsetPath()), 0o755); err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(n.bootIDPath(), []byte(testBootID+"\n"), 0o644); err != nil {
+		panic(err)
+	}
+}
+
+// onsetStore is the production onset store over the folder of the fake node.
+func (n *fakeNode) onsetStore() *onsetStore {
+	n.makeRunDir()
+	s := newOnsetStore()
+	s.path = n.onsetPath()
+	s.bootIDPath = n.bootIDPath()
+	s.warn = func(msg string, err error, _ ...any) {
+		n.warnings = append(n.warnings, msg+": "+err.Error())
+	}
+	return s
+}
+
 // collector wires the fake node into a Collector.
 func (n *fakeNode) collector() *Collector {
 	if n.now.IsZero() {
@@ -105,6 +170,9 @@ func (n *fakeNode) collector() *Collector {
 			return n.dispatch(name, args)
 		},
 		readFile: func(path string) ([]byte, error) {
+			if err, ok := n.fileErrs[path]; ok {
+				return nil, err
+			}
 			body, ok := n.files[path]
 			if !ok {
 				return nil, notExist(path)
@@ -112,6 +180,9 @@ func (n *fakeNode) collector() *Collector {
 			return []byte(body), nil
 		},
 		stat: func(path string) (os.FileInfo, error) {
+			if err, ok := n.statErrs[path]; ok {
+				return nil, err
+			}
 			t, ok := n.modTimes[path]
 			if !ok {
 				return nil, notExist(path)
@@ -131,6 +202,7 @@ func (n *fakeNode) collector() *Collector {
 		},
 		lockHeld: func() (bool, string, error) { return n.lockIsHeld, n.lockHolder, n.lockErr },
 		now:      func() time.Time { return n.now },
+		onset:    n.onsetStore(),
 	}
 }
 
@@ -233,7 +305,7 @@ func unitsFromBlocks(t *testing.T, capture string) map[string]string {
 // days old. testdata/README.md records what each fixture is.
 func capturedNode(t *testing.T) *fakeNode {
 	t.Helper()
-	return &fakeNode{
+	node := &fakeNode{
 		unameOut:          "6.8.0-147-generic\n",
 		dpkgKernelsOut:    fixture(t, "dpkg_query_kernels_generic.txt"),
 		showholdOut:       fixture(t, "apt_mark_showhold_kube_trio.txt"),
@@ -253,6 +325,9 @@ func capturedNode(t *testing.T) *fakeNode {
 		},
 		now: time.Unix(1794163948, 0).UTC(),
 	}
+	// The PCI tree was NOT captured: the capture did not read /sys. The node
+	// gets a host bridge and a network device, the tree of a node with no GPU.
+	return withPCI(node, hostBridge, netDevice)
 }
 
 // capturedSecurityNames are the twenty-five security updates waiting on that node,
