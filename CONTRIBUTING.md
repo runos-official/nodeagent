@@ -128,6 +128,11 @@ raw attested binaries on GitHub Releases; publishing the artifact is the release
 fail-closed sensitivity scan, the leak gate, and the build/vet/test gates before
 tagging and pushing. Do not push release tags or publish releases by hand.
 
+`scripts/release.sh "" --check` (baseline mode) needs no version: it runs the
+sensitivity scan, the leak and scannability gates, formatting, build, vet and
+test on `HEAD`, prints each version-bound check that it skips, and never tags,
+fetches or pushes. A release always needs a version.
+
 Two branches record what shipped, and the script moves them only after the
 release is verified, by fast-forward only. `deployed` holds the last commit that
 was tagged, a candidate or a final. `main` is the prod record: a final
