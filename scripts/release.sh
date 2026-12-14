@@ -123,6 +123,8 @@ if [[ "$BASELINE" == "true" ]]; then
   ok "baseline: code gates run on $(git rev-parse HEAD)"
   skip "version format"
   skip "objective branch and record pair rules"
+  skip "record branch rules (deployed or main, no candidate on main)"
+  skip "scoped release starts on the requested objective branch"
   printf "${GRAY}    ignored: RUNOS_RELEASE_INTEGRATION_BRANCH='%s' RUNOS_RELEASE_RECORD_BRANCH='%s'${NC}\n" \
     "${RUNOS_RELEASE_INTEGRATION_BRANCH-}" "$RECORD_REQUEST"
   skip "gh tool, login and repo name"
@@ -130,6 +132,7 @@ if [[ "$BASELINE" == "true" ]]; then
   skip "tag not taken on origin"
   skip "CHANGELOG version section"
   skip "integration branch in sync with origin"
+  skip "local deployed branch in sync with origin"
   skip "deployed record fast-forward ancestry"
   skip "prod (main) ancestry for a final"
   # Base of the payload for the sensitivity scan, from local refs only.

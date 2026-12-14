@@ -83,6 +83,8 @@ fixture() {
 # rel <name> [VAR=value ...] -- <release.sh args>
 # Runs scripts/release.sh in the clone. stdout goes to $T/out, stderr to $T/err, and REL_EXIT holds the exit code.
 # RUNOS_RELEASE_* start unset, so a case names the ones it wants.
+# An empty array expands to nothing under "set -u" on every bash: Bash before 4.4 (macOS ships 3.2)
+# rejects a plain "${extra[@]}", so the expansion is guarded.
 rel() {
   local name="$1"; shift
   local extra=()
@@ -91,7 +93,7 @@ rel() {
   ( cd "$T/$name/work" && env -u RUNOS_RELEASE_INTEGRATION_BRANCH -u RUNOS_RELEASE_RECORD_BRANCH \
       PATH="$STUBS:$PATH" STUB_LOG="$T/$name/stub.log" \
       STUB_FAIL_GO_TEST="$T/$name/fail-go-test" STUB_GH_ALLOWED="$T/$name/gh-allowed" \
-      "${extra[@]}" scripts/release.sh "$@" ) >"$T/out" 2>"$T/err"
+      ${extra[@]+"${extra[@]}"} scripts/release.sh "$@" ) >"$T/out" 2>"$T/err"
   REL_EXIT=$?
 }
 both() { cat "$T/out" "$T/err" >"$T/both"; }
@@ -111,7 +113,10 @@ has "T1 baseline runs the leak gate" "$T/both" "leakcheck:"
 has "T1 baseline runs the scannability gate" "$T/both" "unscannable: clean"
 has "T1 baseline ends with its own message" "$T/both" "All code gates passed"
 lacks "T1 baseline never calls gh" "$T/a/stub.log" "gh "
-for s in "tag not taken locally" "tag not taken on origin" "CHANGELOG version section" \
+for s in "scoped release starts on the requested objective branch" \
+         "local deployed branch in sync with origin" \
+         "record branch rules (deployed or main, no candidate on main)" \
+         "tag not taken locally" "tag not taken on origin" "CHANGELOG version section" \
          "objective branch and record pair rules" "integration branch in sync with origin" \
          "deployed record fast-forward ancestry" "prod (main) ancestry for a final" \
          "gh tool, login and repo name" "version format"; do
