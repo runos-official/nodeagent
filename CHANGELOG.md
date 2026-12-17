@@ -7,6 +7,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The release pipeline extracts the section matching the pushed tag (`## vX.Y.Z`)
 as the GitHub release notes, so every released version needs a section here.
 
+## Unreleased
+
+### Fixed
+
+- The release gate `scripts/release.sh` runs its code gates when it gets no version in `--check` mode (`scripts/release.sh "" --check`), which the objective baseline needs. Before, it stopped at its usage check. This baseline mode runs the sensitivity scan, the leak gate, the scannability gate, formatting, build, vet and test on `HEAD`, prints each version-bound check that it skips (version format, objective branch and record pair, `gh`, tag not taken, CHANGELOG section, branch sync, record and prod ancestry), and creates no tag, branch or push. An empty version without `--check` still fails with the usage message, and a real version runs every check as before.
+
 ## v1.10.0
 
 ### Added
@@ -26,7 +32,6 @@ as the GitHub release notes, so every released version needs a section here.
 
 ### Fixed
 
-- The release gate `scripts/release.sh` runs its code gates when it gets no version in `--check` mode (`scripts/release.sh "" --check`), which the objective baseline needs. Before, it stopped at its usage check. This baseline mode runs the sensitivity scan, the leak gate, the scannability gate, formatting, build, vet and test on `HEAD`, prints each version-bound check that it skips (version format, objective branch and record pair, `gh`, tag not taken, CHANGELOG section, branch sync, record and prod ancestry), and creates no tag, branch or push. An empty version without `--check` still fails with the usage message, and a real version runs every check as before.
 - A later kernel or package update no longer resets the age of a pending reboot. Ubuntu writes `/var/run/reboot-required` again on each such update, and `rebootRequiredSince` was the modification time of that file, so a node left the due and overdue bands without a reboot. The agent now keeps the earliest onset that it saw in the current boot in `/run/runos/reboot-required-onset.json`, together with the kernel boot id, and reports the earlier of that onset and the flag time. A restart of the agent keeps the onset, a read with no flag removes it, and an onset from another boot is discarded. The agent does not compare the onset with the boot time. Two limits: an onset that an update replaced before the first read by an agent with this change is lost (a node that already waits when the agent is updated, or a node whose agent was not running), and a flag that is removed and created again between two reads keeps the old onset. A clock correction discards nothing. When the stored onset cannot be used, the record still reports the pending reboot with the flag time, and the agent logs a warning once per distinct failure. No record field changes. `docs/maintenance.md` states the rule.
 
 - A node with a masked or disabled kubelet unit no longer reads as `not_installed`. The heartbeat and `runos status` now take Kubernetes as installed when `/etc/kubernetes/kubelet.conf` or `/etc/kubernetes/admin.conf` exists. Before, both also needed `systemctl is-enabled kubelet` to succeed, so a control plane with a masked kubelet and a serving API server sent `not_installed` with no role. Such a node now reports its roles and its status from the same sources as a node with an enabled kubelet. A heartbeat of an installed node whose reading shows no role sends `rolesKnown` false. One wire value changes during an install: from the package install until kubeadm writes a kubeconfig file, the heartbeat sends `not_installed` (before, it read the node object, and typically sent `unknown` with `rolesKnown` false).
