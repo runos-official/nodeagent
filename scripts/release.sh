@@ -5,6 +5,7 @@
 # Usage:
 #   scripts/release.sh v0.24.0          # full release
 #   scripts/release.sh v0.24.0 --check  # run every gate, stop before tag/push (no side effects)
+#   scripts/release.sh "" --check       # baseline: the code gates on HEAD, no version needed
 #   make release RELEASE_VERSION=v0.24.0
 #
 # The node agent ships as RAW binaries via GitHub Releases (the on-node installer
@@ -67,14 +68,26 @@ CHECK_ONLY="false"
 [[ "${2:-}" == "--check" || "${1:-}" == "--check" ]] && CHECK_ONLY="true"
 [[ "$VERSION" == "--check" ]] && VERSION=""
 
-[[ -n "$VERSION" ]] || die "usage: scripts/release.sh vX.Y.Z [--check]"
-[[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || \
-  die "VERSION must look like v0.24.0 or v0.24.0-rc.1 (got '$VERSION')"
+# Baseline mode: an empty version with --check. It runs the code gates on HEAD
+# and skips every version-bound check, printing each one it skips. An empty
+# version without --check is still a usage error, and a non-empty version is
+# always checked in full.
+BASELINE="false"
+[[ -z "$VERSION" && "$CHECK_ONLY" == "true" ]] && BASELINE="true"
+skip() { printf "${GRAY}  - skipped: %s (no version: baseline code gates only)${NC}\n" "$1"; }
+
+[[ -n "$VERSION" || "$BASELINE" == "true" ]] || die "usage: scripts/release.sh vX.Y.Z [--check]"
+if [[ "$BASELINE" != "true" ]]; then
+  [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || \
+    die "VERSION must look like v0.24.0 or v0.24.0-rc.1 (got '$VERSION')"
+fi
 
 # An objective candidate uses a separate source and record. Only Foreman's
 # check step may name that pair. Manual releases keep their dev defaults.
 SCOPED_RC="false"
-if [[ "$INTEGRATION_BRANCH" != dev || "$RECORD_REQUEST" == deployed-rc/* ]]; then
+if [[ "$BASELINE" == "true" ]]; then
+  :  # baseline mode: the branch pair is not used, the gates run on HEAD
+elif [[ "$INTEGRATION_BRANCH" != dev || "$RECORD_REQUEST" == deployed-rc/* ]]; then
   [[ "$CHECK_ONLY" == "true" && "$VERSION" =~ -rc\.[0-9]+$ ]] || \
     die "an objective branch is only allowed for an RC in --check mode"
   [[ "$INTEGRATION_BRANCH" =~ ^fm/obj-([1-9][0-9]*)-[a-z0-9-]+$ ]] || \
@@ -95,95 +108,135 @@ cd "$REPO_ROOT"
 # =============================================================================
 # 1. Preflight
 # =============================================================================
-step "Preflight ($VERSION)"
-for tool in git go gh; do
-  command -v "$tool" >/dev/null 2>&1 || die "required tool not found: $tool"
-done
-if [[ "$SCOPED_RC" == "true" && "$(git symbolic-ref --quiet --short HEAD)" != "$INTEGRATION_BRANCH" ]]; then
-  die "start the scoped release gate on the requested objective branch"
-fi
-gh auth status >/dev/null 2>&1 || die "gh is not authenticated (run: gh auth login)"
-
-git rev-parse --git-dir >/dev/null 2>&1 || die "not inside a git repository"
-NWO="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
-ok "repo $NWO"
-
-# Tag must not already exist (locally or on the remote).
-git fetch --quiet --tags origin
-if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then
-  die "tag $VERSION already exists locally"
-fi
-if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null 2>&1; then
-  die "tag $VERSION already exists on origin"
-fi
-
-# CHANGELOG must carry a section for this version. An -rc.N (or any
-# prerelease) tag maps to its BASE version's section: dev RCs and the final
-# prod release of the same vX.Y.Z share one set of notes, so we strip the
-# prerelease suffix before looking it up (v1.8.2-rc.3 -> v1.8.2).
-CHANGELOG_VERSION="${VERSION%%-*}"
-grep -qE "^## ${CHANGELOG_VERSION//./\\.}([[:space:]]|$)" CHANGELOG.md || \
-  die "CHANGELOG.md has no '## $CHANGELOG_VERSION' section (add release notes first)"
-ok "CHANGELOG has a $CHANGELOG_VERSION section"
-
-# Working tree must be clean.
-[[ -z "$(git status --porcelain)" ]] || die "working tree is dirty; commit or stash first"
-
-# The gate source must exist and match origin. A candidate leaves main alone.
-git fetch --quiet origin "$INTEGRATION_BRANCH"
-git rev-parse -q --verify "refs/heads/$INTEGRATION_BRANCH" >/dev/null || die "missing local branch: $INTEGRATION_BRANCH"
-[[ "$(git rev-parse "$INTEGRATION_BRANCH")" == "$(git rev-parse "origin/$INTEGRATION_BRANCH")" ]] || \
-  die "$INTEGRATION_BRANCH is not in sync with origin/$INTEGRATION_BRANCH (push or pull first)"
-
-# Check the same record that the release step advances. A scoped record can
-# exist on origin even when this pooled checkout has never fetched it.
-DEPLOYED_REF=""
-if [[ "$SCOPED_RC" == "true" ]]; then
-  record_status=0
-  git ls-remote --exit-code origin "refs/heads/$DEPLOYED_BRANCH" >/dev/null 2>&1 || record_status=$?
-  case "$record_status" in
-    0)
-      DEPLOYED_REF="refs/remotes/origin/$DEPLOYED_BRANCH"
-      git fetch --quiet origin "+refs/heads/$DEPLOYED_BRANCH:$DEPLOYED_REF" || \
-        die "cannot fetch the objective release record from origin"
-      ;;
-    2) ;;
-    *) die "cannot query origin for the objective release record" ;;
-  esac
-elif git rev-parse -q --verify "refs/heads/$DEPLOYED_BRANCH" >/dev/null; then
-  DEPLOYED_REF="refs/heads/$DEPLOYED_BRANCH"
-  git fetch --quiet origin "$DEPLOYED_BRANCH" || true
-  if git rev-parse -q --verify "origin/$DEPLOYED_BRANCH" >/dev/null; then
-    [[ "$(git rev-parse "$DEPLOYED_BRANCH")" == "$(git rev-parse "origin/$DEPLOYED_BRANCH")" ]] || \
-      die "$DEPLOYED_BRANCH is not in sync with origin/$DEPLOYED_BRANCH"
+if [[ "$BASELINE" == "true" ]]; then
+  # Baseline mode: no version, so no version-bound check. Only what the code
+  # gates need: the tools, a git repository, and a clean tree that is exactly
+  # the commit under test. The gates run on HEAD. Nothing is fetched and
+  # nothing is checked out, so a baseline run cannot change a ref.
+  step "Preflight (baseline: no version, code gates only)"
+  for tool in git go python3; do
+    command -v "$tool" >/dev/null 2>&1 || die "required tool not found: $tool"
+  done
+  git rev-parse --git-dir >/dev/null 2>&1 || die "not inside a git repository"
+  [[ -z "$(git status --porcelain)" ]] || die "working tree is dirty; commit or stash first"
+  GATE_REF="HEAD"
+  ok "baseline: code gates run on $(git rev-parse HEAD)"
+  skip "version format"
+  skip "objective branch and record pair rules"
+  skip "record branch rules (deployed or main, no candidate on main)"
+  skip "scoped release starts on the requested objective branch"
+  printf "${GRAY}    ignored: RUNOS_RELEASE_INTEGRATION_BRANCH='%s' RUNOS_RELEASE_RECORD_BRANCH='%s'${NC}\n" \
+    "${RUNOS_RELEASE_INTEGRATION_BRANCH-}" "$RECORD_REQUEST"
+  skip "gh tool, login and repo name"
+  skip "tag not taken locally"
+  skip "tag not taken on origin"
+  skip "CHANGELOG version section"
+  skip "integration branch in sync with origin"
+  skip "local deployed branch in sync with origin"
+  skip "deployed record fast-forward ancestry"
+  skip "prod (main) ancestry for a final"
+  # Base of the payload for the sensitivity scan, from local refs only.
+  if git rev-parse -q --verify "refs/heads/$DEPLOYED_BRANCH" >/dev/null; then
+    PAYLOAD_BASE="refs/heads/$DEPLOYED_BRANCH"
+  elif git rev-parse -q --verify "refs/remotes/origin/$DEPLOYED_BRANCH" >/dev/null; then
+    PAYLOAD_BASE="refs/remotes/origin/$DEPLOYED_BRANCH"
+  elif PAYLOAD_BASE="$(git describe --tags --abbrev=0 HEAD 2>/dev/null)"; then
+    :
+  else
+    PAYLOAD_BASE="$(git rev-list --max-parents=0 HEAD | tail -1)"
   fi
-fi
-if [[ -n "$DEPLOYED_REF" ]]; then
-  git merge-base --is-ancestor "$DEPLOYED_REF" "$INTEGRATION_BRANCH" || \
-    die "$DEPLOYED_BRANCH cannot fast-forward to $INTEGRATION_BRANCH (histories diverged); reconcile manually"
-  ok "$INTEGRATION_BRANCH clean & synced; $DEPLOYED_BRANCH is fast-forwardable"
 else
-  ok "$INTEGRATION_BRANCH clean & synced; $DEPLOYED_BRANCH will be created on first deploy"
-fi
+  step "Preflight ($VERSION)"
+  for tool in git go gh; do
+    command -v "$tool" >/dev/null 2>&1 || die "required tool not found: $tool"
+  done
+  if [[ "$SCOPED_RC" == "true" && "$(git symbolic-ref --quiet --short HEAD)" != "$INTEGRATION_BRANCH" ]]; then
+    die "start the scoped release gate on the requested objective branch"
+  fi
+  gh auth status >/dev/null 2>&1 || die "gh is not authenticated (run: gh auth login)"
 
-# A final fast-forwards main, so main must already be an ancestor of dev. Refusing
-# here, before the tag, leaves no tag and no release behind when main has diverged.
-if [[ "$VERSION" != *-* ]]; then
-  git fetch --quiet origin "+refs/heads/$PROD_BRANCH:refs/remotes/origin/$PROD_BRANCH" || \
-    die "cannot fetch $PROD_BRANCH from origin; a final fast-forwards it"
-  git merge-base --is-ancestor "origin/$PROD_BRANCH" "$INTEGRATION_BRANCH" || \
-    die "origin/$PROD_BRANCH is not an ancestor of $INTEGRATION_BRANCH, so $VERSION could not fast-forward it. Merge $PROD_BRANCH into $INTEGRATION_BRANCH first."
-  ok "$PROD_BRANCH is an ancestor of $INTEGRATION_BRANCH: $VERSION can fast-forward it"
-fi
+  git rev-parse --git-dir >/dev/null 2>&1 || die "not inside a git repository"
+  NWO="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
+  ok "repo $NWO"
 
-# Base for the deploy payload = last shipped point: the `deployed` branch if it
-# exists, else the most recent tag, else dev's root. Used by the sensitivity scan.
-if [[ -n "$DEPLOYED_REF" ]]; then
-  PAYLOAD_BASE="$DEPLOYED_REF"
-elif PAYLOAD_BASE="$(git describe --tags --abbrev=0 "$INTEGRATION_BRANCH" 2>/dev/null)"; then
-  :
-else
-  PAYLOAD_BASE="$(git rev-list --max-parents=0 "$INTEGRATION_BRANCH" | tail -1)"
+  # Tag must not already exist (locally or on the remote).
+  git fetch --quiet --tags origin
+  if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then
+    die "tag $VERSION already exists locally"
+  fi
+  if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null 2>&1; then
+    die "tag $VERSION already exists on origin"
+  fi
+
+  # CHANGELOG must carry a section for this version. An -rc.N (or any
+  # prerelease) tag maps to its BASE version's section: dev RCs and the final
+  # prod release of the same vX.Y.Z share one set of notes, so we strip the
+  # prerelease suffix before looking it up (v1.8.2-rc.3 -> v1.8.2).
+  CHANGELOG_VERSION="${VERSION%%-*}"
+  grep -qE "^## ${CHANGELOG_VERSION//./\\.}([[:space:]]|$)" CHANGELOG.md || \
+    die "CHANGELOG.md has no '## $CHANGELOG_VERSION' section (add release notes first)"
+  ok "CHANGELOG has a $CHANGELOG_VERSION section"
+
+  # Working tree must be clean.
+  [[ -z "$(git status --porcelain)" ]] || die "working tree is dirty; commit or stash first"
+
+  # The gate source must exist and match origin. A candidate leaves main alone.
+  git fetch --quiet origin "$INTEGRATION_BRANCH"
+  git rev-parse -q --verify "refs/heads/$INTEGRATION_BRANCH" >/dev/null || die "missing local branch: $INTEGRATION_BRANCH"
+  [[ "$(git rev-parse "$INTEGRATION_BRANCH")" == "$(git rev-parse "origin/$INTEGRATION_BRANCH")" ]] || \
+    die "$INTEGRATION_BRANCH is not in sync with origin/$INTEGRATION_BRANCH (push or pull first)"
+
+  # Check the same record that the release step advances. A scoped record can
+  # exist on origin even when this pooled checkout has never fetched it.
+  DEPLOYED_REF=""
+  if [[ "$SCOPED_RC" == "true" ]]; then
+    record_status=0
+    git ls-remote --exit-code origin "refs/heads/$DEPLOYED_BRANCH" >/dev/null 2>&1 || record_status=$?
+    case "$record_status" in
+      0)
+        DEPLOYED_REF="refs/remotes/origin/$DEPLOYED_BRANCH"
+        git fetch --quiet origin "+refs/heads/$DEPLOYED_BRANCH:$DEPLOYED_REF" || \
+          die "cannot fetch the objective release record from origin"
+        ;;
+      2) ;;
+      *) die "cannot query origin for the objective release record" ;;
+    esac
+  elif git rev-parse -q --verify "refs/heads/$DEPLOYED_BRANCH" >/dev/null; then
+    DEPLOYED_REF="refs/heads/$DEPLOYED_BRANCH"
+    git fetch --quiet origin "$DEPLOYED_BRANCH" || true
+    if git rev-parse -q --verify "origin/$DEPLOYED_BRANCH" >/dev/null; then
+      [[ "$(git rev-parse "$DEPLOYED_BRANCH")" == "$(git rev-parse "origin/$DEPLOYED_BRANCH")" ]] || \
+        die "$DEPLOYED_BRANCH is not in sync with origin/$DEPLOYED_BRANCH"
+    fi
+  fi
+  if [[ -n "$DEPLOYED_REF" ]]; then
+    git merge-base --is-ancestor "$DEPLOYED_REF" "$INTEGRATION_BRANCH" || \
+      die "$DEPLOYED_BRANCH cannot fast-forward to $INTEGRATION_BRANCH (histories diverged); reconcile manually"
+    ok "$INTEGRATION_BRANCH clean & synced; $DEPLOYED_BRANCH is fast-forwardable"
+  else
+    ok "$INTEGRATION_BRANCH clean & synced; $DEPLOYED_BRANCH will be created on first deploy"
+  fi
+
+  # A final fast-forwards main, so main must already be an ancestor of dev. Refusing
+  # here, before the tag, leaves no tag and no release behind when main has diverged.
+  if [[ "$VERSION" != *-* ]]; then
+    git fetch --quiet origin "+refs/heads/$PROD_BRANCH:refs/remotes/origin/$PROD_BRANCH" || \
+      die "cannot fetch $PROD_BRANCH from origin; a final fast-forwards it"
+    git merge-base --is-ancestor "origin/$PROD_BRANCH" "$INTEGRATION_BRANCH" || \
+      die "origin/$PROD_BRANCH is not an ancestor of $INTEGRATION_BRANCH, so $VERSION could not fast-forward it. Merge $PROD_BRANCH into $INTEGRATION_BRANCH first."
+    ok "$PROD_BRANCH is an ancestor of $INTEGRATION_BRANCH: $VERSION can fast-forward it"
+  fi
+
+  # Base for the deploy payload = last shipped point: the `deployed` branch if it
+  # exists, else the most recent tag, else dev's root. Used by the sensitivity scan.
+  if [[ -n "$DEPLOYED_REF" ]]; then
+    PAYLOAD_BASE="$DEPLOYED_REF"
+  elif PAYLOAD_BASE="$(git describe --tags --abbrev=0 "$INTEGRATION_BRANCH" 2>/dev/null)"; then
+    :
+  else
+    PAYLOAD_BASE="$(git rev-list --max-parents=0 "$INTEGRATION_BRANCH" | tail -1)"
+  fi
+  GATE_REF="$INTEGRATION_BRANCH"
 fi
 
 # ---- Sensitivity scan: this is a PUBLIC repo ------------------------------
@@ -195,8 +248,8 @@ fi
 # in section 2, which reads the whole tree. Everything else that needs judgment
 # (org and customer names, context-dependent leaks) is the skill's reasoning
 # audit, NOT this gate.
-step "Sensitivity scan (public repo, ${PAYLOAD_BASE}..${INTEGRATION_BRANCH})"
-ADDED_LINES="$(git diff "$PAYLOAD_BASE..$INTEGRATION_BRANCH" -- . | grep '^+' | grep -v '^+++' || true)"
+step "Sensitivity scan (public repo, ${PAYLOAD_BASE}..${GATE_REF})"
+ADDED_LINES="$(git diff "$PAYLOAD_BASE..$GATE_REF" -- . | grep '^+' | grep -v '^+++' || true)"
 # The quoted-assignment branch below matches `key: "value"`. A value that is a
 # bare SCREAMING_SNAKE identifier (an env var NAME) or a run of lowercase words
 # joined by hyphens (a test placeholder) cannot be a credential, so it is
@@ -231,7 +284,7 @@ for number, line in enumerate(sys.stdin, 1):
 PYFILTER
 SECRET_HITS="$(printf '%s\n' "$ADDED_LINES" | python3 -c "$PLACEHOLDER_FILTER" || true)"
 if [[ -n "$SECRET_HITS" ]]; then
-  warn "secret-shaped content in the deploy payload ($PAYLOAD_BASE..$INTEGRATION_BRANCH):"
+  warn "secret-shaped content in the deploy payload ($PAYLOAD_BASE..$GATE_REF):"
   printf '%s\n' "$SECRET_HITS" | head -20 >&2
   die "sensitivity scan failed (public repo): remove the above before releasing (or, if a confirmed false positive, narrow it in scripts/release.sh)"
 fi
@@ -240,8 +293,10 @@ ok "no secret-shaped content in release payload"
 # =============================================================================
 # 2. Code gates (run against the source tree that will be released)
 # =============================================================================
-ORIGINAL_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
-git checkout --quiet "$INTEGRATION_BRANCH"
+if [[ "$BASELINE" != "true" ]]; then
+  ORIGINAL_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+  git checkout --quiet "$INTEGRATION_BRANCH"
+fi
 
 # ---- Leak gate: internal identifiers (PUBLIC repo) -------------------------
 # The floor above covers CREDENTIAL shapes in the payload diff. This gate covers
@@ -297,6 +352,11 @@ ok "go vet"
 step "Test"
 go test ./... || die "go test failed"
 ok "go test"
+
+if [[ "$BASELINE" == "true" ]]; then
+  printf "${GREEN}All code gates passed${NC} on %s. Baseline mode: version-bound checks skipped, no tag and no push.\n" "$(git rev-parse HEAD)"
+  exit 0
+fi
 
 if [[ "$CHECK_ONLY" == "true" ]]; then
   git checkout --quiet "$ORIGINAL_BRANCH"

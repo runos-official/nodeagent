@@ -7,6 +7,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The release pipeline extracts the section matching the pushed tag (`## vX.Y.Z`)
 as the GitHub release notes, so every released version needs a section here.
 
+## v1.10.1
+
+### Fixed
+
+- The release gate `scripts/release.sh` runs its code gates when it gets no version in `--check` mode (`scripts/release.sh "" --check`), which the objective baseline needs. Before, it stopped at its usage check. This baseline mode runs the sensitivity scan, the leak gate, the scannability gate, formatting, build, vet and test on `HEAD`, prints each version-bound check that it skips (version format, objective branch and record pair, `gh`, tag not taken, CHANGELOG section, branch sync, record and prod ancestry), and creates no tag, branch or push. An empty version without `--check` still fails with the usage message, and a real version runs every check as before.
+
 ## v1.10.0
 
 ### Added
