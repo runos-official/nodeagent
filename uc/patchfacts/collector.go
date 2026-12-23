@@ -502,6 +502,10 @@ func (c *Collector) ubuntuCodename() (string, error) {
 	return "", fmt.Errorf("%s carries no UBUNTU_CODENAME, so the security archive cannot be named", pathOSRelease)
 }
 
+// collectLastPackageRun reads the time of the last package run that finished
+// without an error. A field error means that a history could not be read. A
+// history that was read and holds no such run leaves the time null with no
+// field error: the node never ran one.
 func (c *Collector) collectLastPackageRun(rec *Record) {
 	b, err := c.readFile(pathAptHistory)
 	if err != nil {
@@ -518,9 +522,7 @@ func (c *Collector) collectLastPackageRun(rec *Record) {
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			rec.noteFieldError("lastPackageRunAt", fmt.Sprintf("%s holds no finished package run and %s cannot be read: %v", pathAptHistory, pathAptHistoryRotated, err))
-			return
 		}
-		rec.noteFieldError("lastPackageRunAt", fmt.Sprintf("%s holds no package run that finished without an error", pathAptHistory))
 		return
 	}
 	plain, err := gunzip(rb)
@@ -530,9 +532,7 @@ func (c *Collector) collectLastPackageRun(rec *Record) {
 	}
 	if t, ok := lastSuccessfulRun(plain); ok {
 		rec.LastPackageRunAt = &t
-		return
 	}
-	rec.noteFieldError("lastPackageRunAt", "the apt history holds no package run that finished without an error")
 }
 
 func firstLine(s string) string {
