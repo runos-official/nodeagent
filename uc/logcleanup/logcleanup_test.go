@@ -30,12 +30,16 @@ func oldLog(t *testing.T) string {
 	buf.WriteString(`{"a":"` + marker + `"}` + "\n")
 	buf.WriteString("text with no line end " + marker)
 	l.Info("a record on the same line")
+	l.Info("a peer", "pubKey", publicKey)
 	l.Info("the last record", "count", 3)
 	buf.WriteString("cut record " + marker)
 	return buf.String()
 }
 
-var kept = []string{`"type":"SOME_TYPE"`, `"tag":"tag-1"`, `"attempt":2`, `"after":"kept-after-list"`, `"type":"OTHER_TYPE"`,
+// publicKey has the form of a WireGuard key.
+var publicKey = strings.Repeat("Ab3/", 10) + "Ab3="
+
+var kept = []string{`"pubKey":"` + publicKey + `"`, `"type":"SOME_TYPE"`, `"tag":"tag-1"`, `"attempt":2`, `"after":"kept-after-list"`, `"type":"OTHER_TYPE"`,
 	`"error":"context deadline exceeded"`, `"msg":"a refusal"`, `"msg":"the last record"`, `"count":3`}
 
 func check(t *testing.T, name, before, after string) {

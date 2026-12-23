@@ -29,6 +29,14 @@ var (
 	// The token forms of RunOS.
 	runosRe  = regexp.MustCompile(`\b(runos_[a-z]{2,12}_[A-Za-z0-9-]+)\.[A-Za-z0-9_-]{20,}`)
 	prefixRe = regexp.MustCompile(`\b[a-z]{2,8}_[A-Za-z0-9_-]{43}`)
+
+	// A WireGuard public key and a SHA-256 sum have the same form as a private key
+	// and a certificate key. Only the name right in front tells them apart.
+	wgKeyRe    = regexp.MustCompile(`^[A-Za-z0-9+/]{43}=$`)
+	sumRe      = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	pubNameRe  = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_-])pub(?:lic)?[ _-]?key["'\\]*\s*[:=]?\s*["'\\]*$`)
+	sumNameRe  = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_-])(?:key_)?sha256["'\\]*\s*[:=]?\s*["'\\]*$`)
+	secretWord = regexp.MustCompile(`(?i)pass|secret|token|credential|private|preshared`)
 )
 
 // Mask replaces the secrets that text shows by name or by shape. It is for text
@@ -49,19 +57,57 @@ func Mask(text string) string {
 		}
 		return m // a long name
 	})
-	text = hexKeyRe.ReplaceAllStringFunc(text, func(m string) string {
-		if strings.HasPrefix(m, "sha256:") {
-			return m // a public digest
-		}
-		return masked
+	text = maskShape(text, hexKeyRe, func(m string) bool {
+		return !strings.HasPrefix(m, "sha256:") // a public digest
 	})
-	return base64Re.ReplaceAllStringFunc(text, func(m string) string {
-		if strings.HasSuffix(m, "=") || (strings.ContainsAny(m, "0123456789") &&
-			strings.ToLower(m) != m && strings.ToUpper(m) != m) {
-			return masked
-		}
-		return m // a long path
+	return maskShape(text, base64Re, func(m string) bool {
+		// Anything else is a long path.
+		return strings.HasSuffix(m, "=") || (strings.ContainsAny(m, "0123456789") &&
+			strings.ToLower(m) != m && strings.ToUpper(m) != m)
 	})
+}
+
+// MaskField is Mask for the value of a log field. The name of the field can show
+// that the value is public.
+func MaskField(name, value string) string {
+	if isPublic(name, value) {
+		return value
+	}
+	return Mask(value)
+}
+
+// maskShape masks each match of shape that is secret and has no public name in
+// front.
+func maskShape(text string, shape *regexp.Regexp, secret func(string) bool) string {
+	var out strings.Builder
+	last := 0
+	for _, at := range shape.FindAllStringIndex(text, -1) {
+		if m := text[at[0]:at[1]]; secret(m) && !isPublic(text[:at[0]], m) {
+			out.WriteString(text[last:at[0]] + masked)
+			last = at[1]
+		}
+	}
+	return out.String() + text[last:]
+}
+
+// isPublic reports whether the text before value names it as a WireGuard public
+// key or a SHA-256 sum. The sum of a short secret gives the secret away, so a word
+// for a secret near the name keeps the mask.
+func isPublic(before, value string) bool {
+	const near = 60
+	if len(before) > near {
+		before = before[len(before)-near:]
+	}
+	if i := strings.LastIndexByte(before, '\n'); i >= 0 {
+		before = before[i+1:]
+	}
+	switch {
+	case wgKeyRe.MatchString(value):
+		return pubNameRe.MatchString(before)
+	case sumRe.MatchString(value):
+		return sumNameRe.MatchString(before) && !secretWord.MatchString(before)
+	}
+	return false
 }
 
 // maskAttr masks every text in a log field. The stack of a panic stays as it is.
@@ -77,7 +123,7 @@ func maskAttr(a slog.Attr) (out slog.Attr) {
 	v := a.Value.Resolve()
 	switch v.Kind() {
 	case slog.KindString:
-		return slog.String(a.Key, Mask(v.String()))
+		return slog.String(a.Key, MaskField(a.Key, v.String()))
 	case slog.KindGroup:
 		var fields []slog.Attr
 		for _, field := range v.Group() {

@@ -305,5 +305,5 @@ func staysInLog(key, value string) bool {
 		return true
 	}
 	return len(value) <= maxValue && !strings.ContainsAny(value, "\n{") && !strings.Contains(value, "://") &&
-		roslog.Mask(value) == value
+		roslog.MaskField(key, value) == value
 }

@@ -139,3 +139,48 @@ func TestEveryTextGoesThroughTheMask(t *testing.T) {
 		t.Errorf("the source is right in %d of the calls without a context, want 4:\n%s", n, buf.String())
 	}
 }
+
+// Support needs public keys and checksums. They have the form of a secret, so
+// they stay only with their name right in front.
+func TestPublicValuesStayWithTheirName(t *testing.T) {
+	key := strings.Repeat("Ab3/", 10) + "Ab3="
+	sum := strings.Repeat("0a1b", 16)
+	for _, text := range []string{
+		"PublicKey = " + key,
+		`invalid WireGuard public key "` + key + `"`,
+		`{"nodePeer":{"pubKey":"` + key + `"}}`,
+		"checksum mismatch for x (expected sha256 " + sum + ", got sha256 " + sum + "); refusing",
+		"actual   sha256: " + sum,
+	} {
+		if got := Mask(text); got != text {
+			t.Errorf("Mask(%q) = %q", text, got)
+		}
+	}
+	for _, text := range []string{
+		key, sum, "echo " + key, "key: " + key, "key " + sum,
+		"PresharedKey = " + key,
+		"peer x\n" + key,
+		"public key\n" + key,
+		"PublicKey = x\n" + key,
+		"PublicKey = " + key + " " + key + "x",
+		"sha256 " + key, "public key " + sum,
+		"public key " + strings.Repeat("Ab3/", 12) + "Ab3=",
+		"password sha256: " + sum, "sha256 of the token, sha256 " + sum,
+		"notapubkey " + key,
+	} {
+		got := Mask(text)
+		if got == text || (strings.HasSuffix(text, key) && strings.HasSuffix(got, key)) {
+			t.Errorf("Mask(%q) = %q", text, got)
+		}
+	}
+	for name, want := range map[string]string{"pubKey": key, "sha256": masked, "key": masked, "output": masked} {
+		if got := MaskField(name, key); got != want {
+			t.Errorf("MaskField(%s, key) = %q, want %q", name, got, want)
+		}
+	}
+	for name, want := range map[string]string{"sha256": sum, "key_sha256": sum, "pubKey": masked, "token_sha256": masked, "command": masked} {
+		if got := MaskField(name, sum); got != want {
+			t.Errorf("MaskField(%s, sum) = %q, want %q", name, got, want)
+		}
+	}
+}

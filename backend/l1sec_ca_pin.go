@@ -61,7 +61,7 @@ func verifyL1SecCAPin(caBytes []byte) (pinned bool, err error) {
 	sum := sha256.Sum256(caBytes)
 	got := hex.EncodeToString(sum[:])
 	if got != pin {
-		return true, fmt.Errorf("l1sec CA pin mismatch: file sha256 %s does not match pinned %s", got, pin)
+		return true, fmt.Errorf("l1sec CA pin mismatch: file sha256 %s does not match the pinned sha256 %s", got, pin)
 	}
 	return true, nil
 }
