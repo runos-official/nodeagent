@@ -243,3 +243,39 @@ func TestHeartbeatAfterAnUninstallIsNotInstalled(t *testing.T) {
 
 	assertHeartbeat(t, notInstalled)
 }
+
+// A provider of the external IP that hangs does not hold the heartbeat back.
+// The heartbeat carries the last known address (FCR 1245).
+func TestHeartbeatDoesNotWaitForAHangingExternalIPLookup(t *testing.T) {
+	node := newFakeKubeNode(t, systemctlEnabled, workerPaths...)
+	node.nodeObject(nodeReadyWorker)
+	hang := filepath.Join(node.bin, "hang")
+	node.stub("curl", "[ -e '"+hang+"' ] && /bin/sleep 3; echo 203.0.113.7")
+	original := nodeExternalIP
+	nodeExternalIP = &externalIPSource{lookup: original.lookup, firstWait: 10 * time.Second}
+	t.Cleanup(func() {
+		// Let the last lookup end before the stubs go away.
+		nodeExternalIP.mu.Lock()
+		running := nodeExternalIP.running
+		nodeExternalIP.mu.Unlock()
+		if running != nil {
+			<-running
+		}
+		nodeExternalIP = original
+	})
+
+	if got := sentHeartbeat(t).ExternalIpAddress; got != "203.0.113.7" {
+		t.Fatalf("external IP of the first heartbeat = %q", got)
+	}
+	if err := os.WriteFile(hang, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	got := sentHeartbeat(t).ExternalIpAddress
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Errorf("the heartbeat took %s, so it waited for the lookup", elapsed)
+	}
+	if got != "203.0.113.7" {
+		t.Errorf("external IP while the lookup hangs = %q, want the last known address", got)
+	}
+}

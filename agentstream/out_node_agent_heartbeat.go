@@ -56,11 +56,7 @@ func heartbeatNodeState() k8s.RoleSnapshot {
 func NodeAgentHeartbeat() error {
 	roslog.D("Sending heartbeat to nodeagent")
 
-	externalIp, err := commons.GetExternalIPAddress()
-	if err != nil {
-		roslog.E("Error getting external IP address", err)
-		externalIp = ""
-	}
+	externalIp := nodeExternalIP.current()
 
 	node := heartbeatNodeState()
 
