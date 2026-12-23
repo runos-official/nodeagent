@@ -900,6 +900,40 @@ func TestManualRenewOutput(t *testing.T) {
 		}
 	})
 
+	// A refusal that a retry cannot change gives its own next step; only a
+	// failure that can pass gives the retry advice (FCR 1228, FCR 1289).
+	t.Run("refused request", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			err       error
+			want      string
+			wantRetry bool
+		}{
+			{"outside the renewal window", status.Error(codes.FailedPrecondition,
+				"certificate is not inside its renewal window; renewal opens at 2026-01-01T00:00:00Z; retrying earlier will not help"),
+				"does not renew this certificate before 2026-01-01T00:00:00Z", false},
+			{"already renewed", status.Error(codes.FailedPrecondition, "certificate was already regenerated"),
+				"already renewed this certificate for another caller", false},
+			{"legacy minting off", status.Error(codes.FailedPrecondition, "legacy key minting through nodehub is turned off"),
+				"requires a newer node agent build", false},
+			{"busy", status.Error(codes.ResourceExhausted, "busy"), "check Nodeward availability", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				p := currentCreds(t, csrtest.NewCA(t))
+				d, _ := newDeps(p, &fakeL2{respond: func(*l2sec.RegenerateCertificateRequest) (*l2sec.RegenerateCertificateResponse, error) {
+					return nil, tc.err
+				}})
+				_, logs := failRun(t, d)
+				if !strings.Contains(logs, tc.want) {
+					t.Errorf("failure lacks %q: %s", tc.want, logs)
+				}
+				if got := strings.Contains(logs, "retry shortly"); got != tc.wantRetry {
+					t.Errorf("retry advice = %v, want %v: %s", got, tc.wantRetry, logs)
+				}
+			})
+		}
+	})
+
 	t.Run("lock held", func(t *testing.T) {
 		ca := csrtest.NewCA(t)
 		p := currentCreds(t, ca)

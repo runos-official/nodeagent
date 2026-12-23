@@ -1,8 +1,10 @@
 package agentstream
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,10 +90,10 @@ func TestRunScriptFile_TimesOutAndKillsTheWholeProcessGroup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unreadable child pid %q: %v", raw, err)
 	}
-	// The grandchild is not our child, so Wait cannot reap it; signal 0 asks whether it exists.
+	// The grandchild is not our child, so Wait cannot reap it.
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if err := syscall.Kill(pid, 0); err != nil {
+		if !processRuns(t, pid) {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -258,4 +260,49 @@ func TestScriptBudget_FallsBackWhenTheRequestNamesNoTimeout(t *testing.T) {
 	if got := scriptBudget(999999); got != maxScriptBudget {
 		t.Errorf("expected the cap, got %s", got)
 	}
+}
+
+// processRuns reports whether pid is a process that still runs. Signal 0 alone
+// cannot say that: it also succeeds for a zombie, a killed process that its
+// parent did not collect. In a container whose PID 1 collects no orphans, a
+// killed grandchild stays a zombie (FCR 340, FCR 2000).
+func processRuns(t *testing.T, pid int) bool {
+	t.Helper()
+	if syscall.Kill(pid, 0) != nil {
+		return false
+	}
+	if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
+		// The state follows the command name, which ends at the last ")".
+		fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+		return len(fields) == 0 || fields[0] != "Z"
+	}
+	// No /proc on macOS. ps gives no line for a process that is gone.
+	out, _ := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+	state := strings.TrimSpace(string(out))
+	return state != "" && !strings.HasPrefix(state, "Z")
+}
+
+func TestProcessRunsTellsAZombieFromARunningProcess(t *testing.T) {
+	cmd := exec.Command("/bin/sleep", "60")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	if !processRuns(t, pid) {
+		t.Error("a running process reads as ended")
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	// This test is the parent and has not called Wait, so the killed process
+	// is a zombie now.
+	for deadline := time.Now().Add(5 * time.Second); processRuns(t, pid); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("a killed process that nobody collected reads as running")
+		}
+	}
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Errorf("the fixture is no zombie, signal 0 says %v", err)
+	}
+	_ = cmd.Wait()
 }

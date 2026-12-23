@@ -192,20 +192,26 @@ func logWithCallerAndContext(ctx context.Context, level slog.Level, msg string, 
 		}
 	}
 
+	// Create record without PC (the source is added below). Every text goes through
+	// Mask here, so no call site has to think of it.
+	raw := slog.NewRecord(time.Time{}, level, "", 0)
+	raw.Add(args...)
+	r := slog.NewRecord(time.Now(), level, Mask(msg), 0)
+	raw.Attrs(func(a slog.Attr) bool {
+		r.AddAttrs(maskAttr(a))
+		return true
+	})
+
 	// Always include caller info in log file
 	pc, file, line, ok := runtime.Caller(callerDepth + 1) // Skip this function and the wrapper
 	if ok {
 		fn := runtime.FuncForPC(pc)
-		args = append(args, slog.Group("source",
+		r.AddAttrs(slog.Group("source",
 			slog.String("function", cleanFunction(fn.Name())),
 			slog.String("file", cleanPath(file)),
 			slog.Int("line", line),
 		))
 	}
-
-	// Create record without PC (since we're adding source manually)
-	r := slog.NewRecord(time.Now(), level, msg, 0)
-	r.Add(args...)
 
 	_ = L.Handler().Handle(ctx, r)
 }

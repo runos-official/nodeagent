@@ -132,8 +132,13 @@ func renewCertificate(jsonOut bool, d deps, out io.Writer) error {
 			return fail("Renew certificate: adopt the new certificate", err.Error(),
 				fmt.Sprintf("ensure %s is writable and you are running as root, then run the command again", certDir()))
 		default:
-			return fail("Renew certificate: request new certificate from Nodeward", err.Error(),
-				"retry shortly; if it persists, check Nodeward availability and this node's status in the RunOS console")
+			// Only a cause that can pass gets the retry advice. A refusal
+			// gives the next step of its kind.
+			remedy := "retry shortly; if it persists, check Nodeward availability and this node's status in the RunOS console"
+			if o := certpolicy.Classify(err, certpolicy.Prior{}); o.Kind != certpolicy.Transient {
+				remedy = o.NextStep
+			}
+			return fail("Renew certificate: request new certificate from Nodeward", err.Error(), remedy)
 		}
 	}
 

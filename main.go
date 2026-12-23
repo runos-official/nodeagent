@@ -13,7 +13,7 @@ func main() {
 		// roslog.Fail already printed the canonical failure block; only add the
 		// generic line for errors that have not reported themselves.
 		if !roslog.IsAlreadyReported(err) {
-			fmt.Fprintln(os.Stderr, "There was an error executing the command:", err)
+			fmt.Fprintln(os.Stderr, "There was an error executing the command:", roslog.Mask(err.Error()))
 		}
 		os.Exit(1)
 	}

@@ -329,6 +329,7 @@ func RemoveWgPeer(pubKey string) error {
 	if err := validateWgPubKey(pubKey); err != nil {
 		return err
 	}
+	loggedWgPeers.Delete(pubKey)
 	cmd := exec.Command("wg", "set", "wg0", "peer", pubKey, "remove")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return &wgCommandError{op: "remove peer", output: string(out), err: err}

@@ -351,6 +351,22 @@ func netAptProxyValue(line string) string {
 	return v
 }
 
+// proxyAddress is a proxy setting without its user and password. A setting can
+// have no scheme, and a password can hold any character, so it is cut at the
+// last "@".
+func proxyAddress(setting string) string {
+	at := strings.LastIndex(setting, "@")
+	if at < 0 {
+		return setting
+	}
+	address := setting[at+1:]
+	switch scheme, _, _ := strings.Cut(setting, "://"); strings.ToLower(scheme) {
+	case "http", "https", "socks4", "socks5", "socks5h":
+		return scheme + "://" + address
+	}
+	return address
+}
+
 // netProxyReachable confirms the proxy authority itself accepts TCP, so we can
 // tell "proxy is set but down" apart from "proxy works, high ports blocked".
 // Returns true if reachable or if the proxy URL can't be parsed (don't block on
@@ -409,7 +425,7 @@ func checkProxyAndNodewardDirectPath() error {
 	// Is the proxy itself even up? If not, that's a different problem; note it
 	// but don't claim a direct-path issue.
 	if !netProxyReachable(proxyVal) {
-		roslog.W("configured HTTP proxy did not accept a TCP connection", nil, "proxy", proxyVal)
+		roslog.W("configured HTTP proxy did not accept a TCP connection", nil, "proxy", proxyAddress(proxyVal))
 	}
 
 	// Does no_proxy already exempt the Nodeward host? If so a direct path is the
@@ -439,7 +455,7 @@ func checkProxyAndNodewardDirectPath() error {
 	}
 	return fmt.Errorf(
 		"An HTTP proxy is configured%s (proxy=%s), but the RunOS agent connects to Nodeward %s on ports %s over gRPC, which does NOT use an HTTP proxy. Direct (no proxy) TCP to those ports FAILED.\n\nThis network appears to only allow proxied egress, so the agent cannot register. Provide a DIRECT route to Nodeward:\n  - allow outbound TCP to %s:9191 and %s:9192 without the proxy%s\nVerify with: nc -vz %s 9191 && nc -vz %s 9192\nThen re-run 'sudo runos preflight'.",
-		srcHint, proxyVal, host, netPortList(failed), host, host, noProxyHint, host, host)
+		srcHint, proxyAddress(proxyVal), host, netPortList(failed), host, host, noProxyHint, host, host)
 }
 
 // netHostInNoProxy reports whether host:port is exempted by the merged no_proxy

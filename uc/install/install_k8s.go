@@ -225,6 +225,10 @@ func fetchInstallCommands(fetch func() (*pb.InstallCommandList, error), retry *c
 		// instead of dumping a Go stack trace under the systemd service.
 		roslog.E("Error executing GetInstallCommands", err, "attempt", attempt)
 		reportInstallError()
+		if !isTransientFetchError(err) {
+			// Nodeward answered, so the network is not the cause.
+			return nil, fmt.Errorf("Nodeward refused the install commands for this node: %w", err)
+		}
 		return nil, fmt.Errorf("could not fetch install commands from Nodeward after %d attempts: %w (check connectivity to Nodeward operations channel on TCP 9192 and that the node is registered)", attempt, err)
 	}
 	// Unreachable: the last attempt always returns above.

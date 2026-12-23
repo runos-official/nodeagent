@@ -52,10 +52,10 @@ func validateScriptParam(script string) error {
 		return fmt.Errorf("script parameter too long")
 	}
 	if !scriptParamRe.MatchString(script) {
-		return fmt.Errorf("script parameter %q contains disallowed characters; expected a template id/path token", script)
+		return fmt.Errorf("script parameter contains disallowed characters; expected a template id/path token")
 	}
 	if strings.Contains(script, "..") {
-		return fmt.Errorf("script parameter %q must not contain '..'", script)
+		return fmt.Errorf("script parameter must not contain '..'")
 	}
 	return nil
 }

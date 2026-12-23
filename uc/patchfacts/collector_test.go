@@ -839,6 +839,36 @@ func TestLastSuccessfulPackageRun(t *testing.T) {
 			t.Errorf("LastPackageRunAt = %v, want %v", rec.LastPackageRunAt, want)
 		}
 
+		// Histories that were read and hold no finished run are no read
+		// failure: the time is null and no field error is noted (FCR 2994).
+		var empty bytes.Buffer
+		ew := gzip.NewWriter(&empty)
+		if err := ew.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for name, rotatedFile := range map[string]string{"no rotated history": "", "a rotated history with no run": empty.String()} {
+			never := capturedNode(t)
+			never.files[pathAptHistory] = ""
+			delete(never.files, pathAptHistoryRotated)
+			if rotatedFile != "" {
+				never.files[pathAptHistoryRotated] = rotatedFile
+			}
+			rec, err := never.collector().Collect(Options{})
+			if err != nil {
+				t.Fatalf("%s: Collect: %v", name, err)
+			}
+			if reason, noted := rec.FieldErrors["lastPackageRunAt"]; rec.LastPackageRunAt != nil || noted {
+				t.Errorf("%s: LastPackageRunAt = %v, field error %q, want neither", name, rec.LastPackageRunAt, reason)
+			}
+		}
+		// A history that cannot be read stays a field error.
+		broken := capturedNode(t)
+		broken.files[pathAptHistory] = ""
+		broken.files[pathAptHistoryRotated] = "not gzip"
+		if rec, err := broken.collector().Collect(Options{}); err != nil || rec.FieldErrors["lastPackageRunAt"] == "" {
+			t.Errorf("an unreadable rotated history: field errors %v, %v", rec.FieldErrors, err)
+		}
+
 		// With a finished run in the live log, the rotated one is not read.
 		node2 := capturedNode(t)
 		node2.files[pathAptHistoryRotated] = "unreadable"

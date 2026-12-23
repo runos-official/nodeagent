@@ -122,7 +122,7 @@ func ApplyPeerUfwRules(desired []WgPeer) {
 	}
 	statusOut, err := exec.Command("ufw", "status").CombinedOutput()
 	if err != nil {
-		roslog.E("Could not read ufw status; leaving peer firewall rules unchanged", err, "output", string(statusOut))
+		roslog.E("Could not read ufw status; leaving peer firewall rules unchanged", err, "output", roslog.Mask(string(statusOut)))
 		return
 	}
 	active, have := parseUfwPeerRanges(statusOut)
@@ -140,14 +140,14 @@ func ApplyPeerUfwRules(desired []WgPeer) {
 
 	for _, r := range remove {
 		if out, err := exec.Command("ufw", "delete", "allow", "from", r).CombinedOutput(); err != nil {
-			roslog.E("Could not remove a peer ufw rule", err, "range", r, "output", string(out))
+			roslog.E("Could not remove a peer ufw rule", err, "range", r, "output", roslog.Mask(string(out)))
 			continue
 		}
 		roslog.I("Removed peer ufw rule", "range", r)
 	}
 	for _, r := range add {
 		if out, err := exec.Command("ufw", "allow", "from", r, "comment", ufwPeerRangeComment).CombinedOutput(); err != nil {
-			roslog.E("Could not add a peer ufw rule", err, "range", r, "output", string(out))
+			roslog.E("Could not add a peer ufw rule", err, "range", r, "output", roslog.Mask(string(out)))
 			continue
 		}
 		roslog.I("Added peer ufw rule", "range", r)

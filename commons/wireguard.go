@@ -5,6 +5,8 @@ import (
 	"net"
 	"os/exec"
 	"regexp"
+	"strings"
+	"sync"
 
 	"github.com/runos-official/nodeagent/roslog"
 )
@@ -93,6 +95,10 @@ func WgSetPeerArgs(pubKey, allowedIP, endpointIP string, extraAllowedIPs []strin
 	return append(args, "persistent-keepalive", wgKeepalive), nil
 }
 
+// loggedWgPeers maps a peer's public key to the arguments that SetWgPeer last
+// applied. It decides the log level only; every pass still runs wg.
+var loggedWgPeers sync.Map
+
 // SetWgPeer validates the peer fields and configures the WireGuard peer by
 // invoking `wg` directly (no shell), so untrusted peer fields cannot be used
 // for command injection. It returns an error if validation or the command
@@ -104,11 +110,19 @@ func SetWgPeer(pubKey, allowedIP, endpointIP string, extraAllowedIPs []string) e
 		return err
 	}
 
-	roslog.I("Setting WireGuard peer", "pubKey", pubKey, "allowedIp", allowedIP, "endpointIp", endpointIP, "extraAllowedIps", len(extraAllowedIPs))
+	// The resync sets every peer on each pass, so an unchanged peer is no event.
+	setting := strings.Join(args, " ")
+	log := roslog.I
+	if last, known := loggedWgPeers.Load(pubKey); known && last == setting {
+		log = roslog.D
+	}
+	log("Setting WireGuard peer", "pubKey", pubKey, "allowedIp", allowedIP, "endpointIp", endpointIP, "extraAllowedIps", len(extraAllowedIPs))
 	cmd := exec.Command("wg", args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		roslog.E("wg set failed", err, "output", string(out))
+		loggedWgPeers.Delete(pubKey)
+		roslog.E("wg set failed", err, "output", roslog.Mask(string(out)))
 		return fmt.Errorf("wg set failed: %w (%s)", err, string(out))
 	}
+	loggedWgPeers.Store(pubKey, setting)
 	return nil
 }

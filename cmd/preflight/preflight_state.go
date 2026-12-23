@@ -17,14 +17,13 @@ import (
 
 	"github.com/runos-official/nodeagent/config"
 	"github.com/runos-official/nodeagent/roslog"
+	"github.com/runos-official/nodeagent/uc/installstate"
 	"github.com/spf13/viper"
 )
 
-// stInstallLockPath is the advisory lock file guarding against concurrent or
-// re-entrant installs/registrations. /run is tmpfs, so the lock is naturally
-// cleared on reboot (a crashed installer leaves no permanently stale lock once
-// the box reboots).
-const stInstallLockPath = "/run/runos-install.lock"
+// stInstallState reads the lock that `runos install` holds for its whole run.
+// A test uses a temporary folder.
+var stInstallState = installstate.System()
 
 // Mount flag bits from statfs(2) f_flags (ST_RDONLY / ST_NOEXEC, same values as
 // MS_RDONLY / MS_NOEXEC on Linux). Matches the sibling files' local-constant
@@ -346,30 +345,22 @@ func stParseFirstCert(b []byte) *x509.Certificate {
 	}
 }
 
-// checkInstallLock blocks when another install/registration already holds the
-// /run/runos-install.lock advisory lock, i.e. a concurrent or re-entrant run.
-// Prevents two installers racing on /etc/runos, apt, and kubeadm at once (which
-// produces corrupt config and half-applied package state). A stale lock left by a
-// crashed installer clears on reboot (/run is tmpfs) or can be removed by hand.
+// checkInstallLock blocks while another `runos install` runs on this node.
+// Prevents two installs racing on /etc/runos, apt, and kubeadm at once (which
+// produces corrupt config and half-applied package state). The kernel releases
+// the lock when the install process ends, also after a crash, so no stale lock
+// can stay.
 func checkInstallLock() error {
-	// O_CREATE so the file exists; we only TEST the lock here (non-blocking) and
-	// release it immediately, so this probe itself never holds the install out.
-	f, err := os.OpenFile(stInstallLockPath, os.O_CREATE|os.O_RDWR, 0644)
+	running, err := stInstallState.Running()
 	if err != nil {
-		// Cannot create the lock file (e.g. /run not writable in an odd sandbox).
-		// That is not a confident "someone else is installing" -> do not block.
-		roslog.W("could not open install lock file; skipping concurrent-install check", err, "path", stInstallLockPath)
+		// Not a confident "someone else is installing" -> do not block.
+		roslog.W("could not test the install lock; skipping the concurrent-install check", err, "path", stInstallState.LockPath)
 		return nil
 	}
-	defer f.Close()
-
-	if lerr := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); lerr != nil {
-		// Lock is held by another process -> a concurrent install/register.
-		return fmt.Errorf("another RunOS install/registration is already running on this node (the lock %s is held).\n\nWait for it to finish (watch the node in the RunOS console). If that process died and left a stale lock, remove it and re-run:\n  sudo rm -f %s\nDo not run the install command twice in parallel.",
-			stInstallLockPath, stInstallLockPath)
+	if running {
+		return fmt.Errorf("another RunOS install is already running on this node (it holds the lock %s).\n\nWait for it to finish (watch the node in the RunOS console), then run the command again.\nDo not run the install command twice in parallel.",
+			stInstallState.LockPath)
 	}
-	// We got the lock; release it (we were only probing) and continue.
-	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 	return nil
 }
 

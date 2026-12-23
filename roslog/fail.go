@@ -58,6 +58,8 @@ const SupportLine = "If you believe this is a RunOS problem rather than an envir
 // only reports. Returns an error wrapping step+cause so callers can do
 // `return roslog.Fail(...)` directly from a cobra RunE.
 func Fail(step, cause, remedy string) error {
+	// The installer writes the terminal output into the log too.
+	cause, remedy = Mask(cause), Mask(remedy)
 	// Durable structured record first (lands in /var/log/runos.log as JSON).
 	E("install step failed", nil, "step", step, "cause", cause, "remedy", remedy)
 

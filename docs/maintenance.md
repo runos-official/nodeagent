@@ -346,7 +346,7 @@ knows these facts about the node:
 | Fact | How the agent knows it | It ends when |
 |---|---|---|
 | An install process runs now | `runos install`, `runos install wireguard` or `runos install k8s` holds a file lock on `/run/runos/node-install.lock` | The process ends or dies. A reboot ends it too. |
-| The last install did not complete | The file `/var/lib/runos/node-install-incomplete.json` exists. `runos install` and `runos install k8s` write it before their first command | A later `runos install` or `runos install k8s` succeeds. A failed install, a killed install and a reboot keep it. `runos uninstall` removes it. |
+| The last install did not complete | The file `/var/lib/runos/node-install-incomplete.json` exists. `runos install` and `runos install k8s` write it before their first command | A later `runos install` or `runos install k8s` succeeds. A failed install, a killed install and a reboot keep it. `runos uninstall` removes it once `/etc/kubernetes/kubelet.conf` and `/etc/kubernetes/admin.conf` are gone; while one of them remains after a failed wipe, the file stays. |
 | The node has no Kubernetes install | Neither `/etc/kubernetes/kubelet.conf` nor `/etc/kubernetes/admin.conf` exists | A Kubernetes install writes one of the files. |
 
 `runos install wireguard` writes no incomplete file: it neither completes an

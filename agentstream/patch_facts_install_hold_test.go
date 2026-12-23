@@ -312,3 +312,42 @@ func TestNodePatchFactsReporterReadsTheInstallLock(t *testing.T) {
 		t.Fatal("the daemon reporter does not read the install fact")
 	}
 }
+
+// A marker that a local command writes after the daemon start, but before the
+// first scheduled report, gives a report within seconds (FCR 3057, FCR 2010).
+func TestStartedReporterReadsAMarkerBeforeTheFirstPass(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "node-patch-facts.pending")
+	uid := uint32(os.Getuid())
+	collected := make(chan patchfacts.Options, 8)
+	reporter := newPatchFactsReporter(
+		patchFactsCollectorFunc(func(opts patchfacts.Options) (patchfacts.Record, error) {
+			collected <- opts
+			return patchfacts.Record{}, nil
+		}),
+		func(context.Context, patchfacts.Record) patchFactsSendResult {
+			return patchFactsSendResult{kind: patchFactsAccepted}
+		},
+		time.After,
+	)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := startPatchFactsReporter(ctx, reporter, time.Hour, marker, uid)
+	defer func() { cancel(); <-done }()
+
+	select {
+	case <-collected:
+		t.Fatal("the reporter collected with no marker and before its first pass")
+	case <-time.After(1500 * time.Millisecond):
+	}
+	if err := writePatchFactsInstallTrigger(marker, uid); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case opts := <-collected:
+		if opts.SlowPass {
+			t.Error("the marker started a scheduled pass, want an immediate one")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the marker waits for the first scheduled pass")
+	}
+}

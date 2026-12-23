@@ -314,7 +314,7 @@ func installVerifiedBinary(tag string) error {
 	sum := sha256.Sum256(binBytes)
 	actual := hex.EncodeToString(sum[:])
 	if !strings.EqualFold(actual, expected) {
-		return fmt.Errorf("checksum mismatch for %s (expected %s, got %s); refusing to install", binaryName, expected, actual)
+		return fmt.Errorf("checksum mismatch for %s (expected sha256 %s, got sha256 %s); refusing to install", binaryName, expected, actual)
 	}
 	roslog.I("Verified release binary sha256", "asset", binaryName, "sha256", actual)
 

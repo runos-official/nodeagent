@@ -16,6 +16,10 @@ import (
 	"strings"
 )
 
+// KubectlPath is the kubectl program. It is a variable, so that a test can run
+// a stand-in.
+var KubectlPath = "/usr/bin/kubectl"
+
 // IsNodeReady reports whether the local node is Ready in the Kubernetes API.
 func IsNodeReady() bool {
 	// Check if /etc/kubernetes/admin.conf exists, else use /etc/kubernetes/kubelet.conf
@@ -93,18 +97,20 @@ func ApplyYamlResourceFile(file []byte) error {
 	if err := tmpFile.Close(); err != nil {
 		return fmt.Errorf("failed to close YAML file: %v", err)
 	}
-	fmt.Printf("YAML written to file: %s\n", outputPath)
 
-	cmd := exec.Command("/usr/bin/kubectl", "apply", "-f", outputPath)
+	cmd := exec.Command(KubectlPath, "apply", "-f", outputPath)
 	cmd.Env = append(os.Environ(), fmt.Sprintf("KUBECONFIG=%s", kubeConfigPath))
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	// The stdout of the agent is its log, and program output does not belong there.
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
 
-	// Run the kubectl command
+	facts := []any{"objects", manifestObjects(file), "manifestBytes", len(file)}
 	if err := cmd.Run(); err != nil {
+		roslog.E("kubectl apply failed", err, append(facts, "reason", refusalReason(stderr.String()), "errorBytes", stderr.Len())...)
 		return fmt.Errorf("failed to apply YAML file with kubectl: %v", err)
 	}
-	fmt.Println("Successfully applied the YAML file using kubectl.")
+	roslog.I("kubectl apply done", facts...)
 	return nil
 }
 
@@ -150,11 +156,10 @@ func DeleteCR(group string, version string, resource string, namespace string, r
 func RunKubectlCommand(kubectlArgs []string) (string, error) {
 	kubeConfigPath := "/etc/kubernetes/admin.conf"
 
-	cmd := exec.Command("/usr/bin/kubectl", kubectlArgs...)
+	cmd := exec.Command(KubectlPath, kubectlArgs...)
 	cmd.Env = append(os.Environ(), fmt.Sprintf("KUBECONFIG=%s", kubeConfigPath))
 
-	fmt.Printf("Running Kubectl Command: %v with args: %v", cmd.Path, cmd.Args)
-
+	target := describeKubectl(kubectlArgs)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -162,10 +167,10 @@ func RunKubectlCommand(kubectlArgs []string) (string, error) {
 	// Run the kubectl command
 	err := cmd.Run()
 	if err != nil {
-		errOutput := stderr.String()
-		return "", fmt.Errorf("failed to run kubectl command: %v\nError details: %s", err, errOutput)
+		return "", &kubectlError{target: target, cause: err, stderr: stderr.String()}
 	}
 
+	roslog.I("kubectl done", append(target.facts(), "answerBytes", stdout.Len())...)
 	return stdout.String(), nil
 }
 
@@ -225,14 +230,15 @@ func handleOCIBasedChartInstall(ociURL, releaseName, chartName, namespace, value
 	installCmd.Stdout = &stdout
 	installCmd.Stderr = &stderr
 
-	fmt.Printf("Running Helm OCI Command: %v with args: %v\n", installCmd.Path, installCmd.Args)
+	facts := chartFacts(ociURL, releaseName, chartName, namespace, version)
+	roslog.I("helm install starts", facts...)
 
 	err := installCmd.Run()
 	if err != nil {
 		return stderr.String(), fmt.Errorf("failed to install OCI helm chart: %v", err)
 	}
 
-	fmt.Printf("Successfully installed OCI chart: %s\n", stdout.String())
+	roslog.I("helm install done", append(facts, "answerBytes", stdout.Len())...)
 	return stdout.String(), nil
 }
 
@@ -247,7 +253,8 @@ func handleTraditionalChartInstall(repoURL, myRepoName, myChartName, chartName, 
 	addRepoCmd.Stdout = &addRepoStdout
 	addRepoCmd.Stderr = &addRepoStderr
 
-	fmt.Printf("Running Helm Command: %v with args: %v\n", addRepoCmd.Path, addRepoCmd.Args)
+	facts := chartFacts(repoURL, myChartName, chartName, namespace, version)
+	roslog.I("helm install starts", facts...)
 
 	err := addRepoCmd.Run()
 	if err != nil {
@@ -261,8 +268,6 @@ func handleTraditionalChartInstall(repoURL, myRepoName, myChartName, chartName, 
 	var updateRepoStdout, updateRepoStderr bytes.Buffer
 	updateRepoCmd.Stdout = &updateRepoStdout
 	updateRepoCmd.Stderr = &updateRepoStderr
-
-	fmt.Printf("Running Helm Command: %v with args: %v\n", updateRepoCmd.Path, updateRepoCmd.Args)
 
 	err = updateRepoCmd.Run()
 	if err != nil {
@@ -280,14 +285,12 @@ func handleTraditionalChartInstall(repoURL, myRepoName, myChartName, chartName, 
 	installCmd.Stdout = &stdout
 	installCmd.Stderr = &stderr
 
-	fmt.Printf("Running Helm Command: %v with args: %v\n", installCmd.Path, installCmd.Args)
-
 	err = installCmd.Run()
 	if err != nil {
 		return stderr.String(), fmt.Errorf("failed to install helm chart: %v", err)
 	}
 
-	fmt.Printf("Successfully installed chart: %s\n", stdout.String())
+	roslog.I("helm install done", append(facts, "answerBytes", stdout.Len())...)
 	return stdout.String(), nil
 }
 
@@ -311,8 +314,6 @@ func UninstallHelmChart(myRepoName, myChartName, namespace string) (string, erro
 	uninstallCmd.Stdout = &stdout
 	uninstallCmd.Stderr = &stderr
 
-	fmt.Printf("Running Helm Command: %v with args: %v\n", uninstallCmd.Path, uninstallCmd.Args)
-
 	err := uninstallCmd.Run()
 	if err != nil {
 		return stderr.String(), fmt.Errorf("failed to uninstall helm chart: %v", err)
@@ -327,14 +328,12 @@ func UninstallHelmChart(myRepoName, myChartName, namespace string) (string, erro
 		removeRepoCmd.Stdout = &removeStdout
 		removeRepoCmd.Stderr = &removeStderr
 
-		fmt.Printf("Running Helm Command: %v with args: %v\n", removeRepoCmd.Path, removeRepoCmd.Args)
-
 		err = removeRepoCmd.Run()
 		if err != nil {
 			return removeStderr.String(), fmt.Errorf("failed to remove helm repo: %v", err)
 		}
 	}
 
-	fmt.Printf("Successfully uninstalled chart: %s\n", stdout.String())
+	roslog.I("helm uninstall done", "release", plainName(myChartName), "namespace", plainName(namespace), "answerBytes", stdout.Len())
 	return stdout.String(), nil
 }

@@ -7,6 +7,21 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The release pipeline extracts the section matching the pushed tag (`## vX.Y.Z`)
 as the GitHub release notes, so every released version needs a section here.
 
+## v1.10.2
+
+### Fixed
+
+- A patch facts report that a local command asks for (`runos install`, `runos maintenance packages`, `runos maintenance auto-security on|off`) leaves within seconds also in the first minutes after an agent start. Before, the agent read the request only at its start and after its first scheduled pass, which can be 15 minutes later.
+- The node event of a failed install command names the last install status in plain words. Before, a failure that the agent could not classify printed the whole shell command in the event. The command stays in `/var/log/runos.log`. A failure because another process holds the dpkg database lock now reads as a held package lock (`NA_APT_LOCK`) and no longer as missing privileges.
+- A heartbeat no longer waits for the external IP lookup. The lookup runs beside the heartbeat, and the heartbeat carries the last known address. Before, a lookup provider that hung held each heartbeat back by up to 5 seconds, and by up to 15 seconds with three of them. While the agent knows no address yet, a heartbeat waits at most 2 seconds.
+- The patch facts record no longer notes a field error for `lastPackageRunAt` when the agent read the apt history and found no run that finished without an error. `lastPackageRunAt` is then null with no field error, which means that the node never ran one. A history that cannot be read stays a field error.
+- `runos certificate renew` gives the next step that fits the refusal: when the renewal opens, that the agent must be updated, or that an operator must act. Before, every refusal ended in "retry shortly", also when a retry could not help. A failure that can pass keeps the retry advice.
+- `runos preflight` reports an install that runs at the same time. It now tests the lock that `runos install` holds (`/run/runos/node-install.lock`). Before, it tested a lock that nothing took, so the check could not fail.
+- `runos uninstall` keeps the incomplete install record while `/etc/kubernetes/kubelet.conf` or `/etc/kubernetes/admin.conf` remains after a failed wipe, so automatic security updates stay refused on that node. Before, it removed the record after every uninstall.
+- The agent log (`/var/log/runos.log`) records names, codes and sizes, and no content. A `kubectl` call is logged with its verb, kind, name, namespace and sizes, an applied manifest with the kinds, names and size of its objects, a Helm install with its release, chart, namespace, version and repository host, and an install command with its place in the list, its program name and sizes. The output of a failed install step and of the agent's own commands stays in the log with secrets masked, and the query of a URL is cut from logged errors. The replies to the control plane are unchanged. About 15 minutes after its first start this version also brings the older lines of the log and of its rotated files to this form, in the background. Program output between those older lines is blanked.
+- `runos certificate status` shows when the renewal opens (`renewalOpensAt` with `--json`), and the help text names the renewal window.
+- The agent log no longer grows with every periodic pass. The line `Setting WireGuard peer` appears at INFO only for a new or changed peer, and the lines of the heartbeat and of the control plane poll moved to DEBUG. Instructions from the control plane and failures are logged as before.
+
 ## v1.10.1
 
 ### Fixed

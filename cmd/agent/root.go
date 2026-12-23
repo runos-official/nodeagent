@@ -20,6 +20,7 @@ import (
 	"github.com/runos-official/nodeagent/uc/certificate"
 	"github.com/runos-official/nodeagent/uc/certrenew"
 	"github.com/runos-official/nodeagent/uc/certstore"
+	"github.com/runos-official/nodeagent/uc/logcleanup"
 	syncUc "github.com/runos-official/nodeagent/uc/sync"
 
 	"time"
@@ -285,6 +286,9 @@ func runAgent() {
 	// Once per start: a managed node whose GPU status changed gets its
 	// kernel exclusion rewritten (uc/autosecurity).
 	startAutoSecurityCheck(rootCtx)
+
+	// Once per node: the lines of earlier versions in the agent log.
+	startLogCleanup(rootCtx, sleepCtx, logcleanup.Run)
 
 	runAgentWith(rootCtx, agentDeps{})
 

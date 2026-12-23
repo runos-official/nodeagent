@@ -46,7 +46,7 @@ func HandleUninstallHelmChart(b64ScriptData *pb.ToNodeAgent) (*pb.FromNodeAgent,
 	}
 
 	if err != nil {
-		roslog.E("Error executing helm command", err, "output", commandResponse)
+		roslog.E("Error executing helm command", err, "outputBytes", len(commandResponse))
 		response := responseType{
 			Response: fmt.Sprintf("%s\n\nOutput:\n%s", err.Error(), commandResponse),
 		}

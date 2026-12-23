@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/runos-official/nodeagent/commons"
+	"github.com/runos-official/nodeagent/k8s"
 	"github.com/runos-official/nodeagent/roslog"
 	"github.com/runos-official/nodeagent/uc/installstate"
 	"github.com/spf13/cobra"
@@ -55,7 +56,7 @@ that were installed by nodeward. This is DESTRUCTIVE: it wipes Kubernetes
 			}
 		}
 
-		uninstallErr := uninstallWith(removeAutoSecurityPolicy, commons.Uninstall, installstate.System().Clear)
+		uninstallErr := uninstallWith(removeAutoSecurityPolicy, commons.Uninstall, k8s.KubernetesFilesPresent, installstate.System().Clear)
 		if uninstallErr != nil {
 			// A partial wipe must NOT look identical to a clean one: surface the
 			// exact load-bearing steps that failed.

@@ -21,10 +21,11 @@ func removeAutoSecurityPolicy() autosecurity.Reply {
 // uninstallWith runs off, then the node uninstall, then removes the
 // incomplete install fact. Off is best-effort: a refusal or a failure is
 // logged and the uninstall goes on, because the uninstall must not depend on
-// the automatic update state. The fact is removed after every outcome of the
-// uninstall, because it describes an install that the uninstall takes away. A
-// node with no Kubernetes install still gets no "on".
-func uninstallWith(off func() autosecurity.Reply, uninstall func(full bool) error, clearInstallFact func() error) error {
+// the automatic update state. The fact describes an install that the uninstall
+// takes away, so it is removed once the Kubernetes files are gone, whatever
+// else failed: a node with no Kubernetes install gets no "on". It stays while
+// a kubeconfig remains, because the fact is then what refuses the "on".
+func uninstallWith(off func() autosecurity.Reply, uninstall func(full bool) error, kubernetesFilesRemain func() bool, clearInstallFact func() error) error {
 	reply := off()
 	if reply.Result == autosecurity.ResultApplied {
 		roslog.I("Removed the RunOS automatic security policy", "state", reply.AutomaticUpdateUnitState)
@@ -33,6 +34,11 @@ func uninstallWith(off func() autosecurity.Reply, uninstall func(full bool) erro
 			"result", reply.Result, "reason", reply.Reason, "state", reply.AutomaticUpdateUnitState)
 	}
 	err := uninstall(true)
+	if kubernetesFilesRemain() {
+		roslog.W("Kubernetes files remain on the node; the incomplete install record stays, if there is one", nil,
+			"path", installstate.IncompletePath)
+		return err
+	}
 	if cerr := clearInstallFact(); cerr != nil {
 		roslog.W("Could not remove the incomplete install record; the uninstall goes on", cerr,
 			"path", installstate.IncompletePath)
