@@ -19,16 +19,18 @@ var (
 		`(?i)((?:[A-Za-z_][A-Za-z0-9_]*)?(?:password|passwd|passphrase|secret|token|apikey|api_key|access_key|auth|credential|bearer|private_?key|certificate_?key|encryption_?key)[A-Za-z0-9_]*["']?\s*[=:]\s*` +
 			`|--?(?:password|passwd|secret|token|apikey|api-key|api_key|auth|credential|bearer|certificate-key)(?:[= ])\s*)` +
 			`("[^"]*"|'[^']*'|['"]?[^'"\s]+['"]?)`)
-	bearerRe  = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+`)
-	userRe    = regexp.MustCompile(`(://[^/\s:@]*):[^/\s@]+@`)
-	pemKeyRe  = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`)
-	kubeadmRe = regexp.MustCompile(`\b[a-z0-9]{6}\.[a-z0-9]{16}\b`)
-	jwtRe     = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
-	hexKeyRe  = regexp.MustCompile(`\b(?:sha256:)?[0-9a-fA-F]{64}\b`)
-	base64Re  = regexp.MustCompile(`[A-Za-z0-9+/]{40,}={0,2}`)
+	// placeholderRe is the value in a help text: --token <TOKEN>.
+	placeholderRe = regexp.MustCompile(`^<[A-Z][A-Z_]*>$`)
+	bearerRe      = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+`)
+	userRe        = regexp.MustCompile(`(://[^/\s:@]*):[^/\s@]+@`)
+	pemKeyRe      = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`)
+	kubeadmRe     = regexp.MustCompile(`\b[a-z0-9]{6}\.[a-z0-9]{16}\b`)
+	jwtRe         = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
+	hexKeyRe      = regexp.MustCompile(`\b(?:sha256:)?[0-9a-fA-F]{64}\b`)
+	base64Re      = regexp.MustCompile(`[A-Za-z0-9+/]{40,}={0,2}`)
 	// The token forms of RunOS.
 	runosRe  = regexp.MustCompile(`\b(runos_[a-z]{2,12}_[A-Za-z0-9-]+)\.[A-Za-z0-9_-]{20,}`)
-	prefixRe = regexp.MustCompile(`\b[a-z]{2,8}_[A-Za-z0-9_-]{43}`)
+	prefixRe = regexp.MustCompile(`\b[a-z]{2,8}_[A-Za-z0-9_-]{43,}`)
 
 	// A WireGuard public key and a SHA-256 sum have the same form as a private key
 	// and a certificate key. Only the name right in front tells them apart.
@@ -46,7 +48,13 @@ var (
 func Mask(text string) string {
 	text = pemKeyRe.ReplaceAllString(text, masked)
 	text = bearerRe.ReplaceAllString(text, "${1} "+masked)
-	text = assignRe.ReplaceAllString(text, "${1}"+masked)
+	text = assignRe.ReplaceAllStringFunc(text, func(m string) string {
+		part := assignRe.FindStringSubmatch(m)
+		if len(part) != 3 || placeholderRe.MatchString(part[2]) {
+			return m
+		}
+		return part[1] + masked
+	})
 	text = userRe.ReplaceAllString(text, "${1}:"+masked+"@")
 	text = jwtRe.ReplaceAllString(text, masked)
 	text = kubeadmRe.ReplaceAllString(text, masked)
@@ -163,7 +171,7 @@ func errorText(err error) string {
 	}
 	var guarded interface{ LogText() string }
 	if errors.As(err, &guarded) {
-		return guarded.LogText()
+		return Mask(guarded.LogText())
 	}
 	text := err.Error()
 	var failed *url.Error

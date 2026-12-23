@@ -33,6 +33,7 @@ func TestMask(t *testing.T) {
 		"cut private key":      {"x\n" + keyBlock[:len(keyBlock)-40], keyBody, "x"},
 		"typed token":          {"use runos_pat_" + strings.Repeat("Ab3-", 3) + "x." + strings.Repeat("q7R_", 8) + " now", strings.Repeat("q7R_", 8), "runos_pat_"},
 		"prefixed token":       {"use rk_" + strings.Repeat("Zx9", 14) + "Q now", strings.Repeat("Zx9", 14), "now"},
+		"long prefixed token":  {"use rk_" + strings.Repeat("Zx9", 14) + "Q-the-rest now", "the-rest", "now"},
 		"jwt":                  {"got eyJhbGciOiJ9.eyJzdWIiOiJ9.c2lnbmF0dXJl ok", "eyJzdWIiOiJ9", "ok"},
 	} {
 		got := Mask(tc.in)
@@ -44,6 +45,9 @@ func TestMask(t *testing.T) {
 		"E: Unable to locate package kubeadm",
 		"/usr/share/keyrings/kubernetes/apt/keyring/something/long/path/here",
 		"[ERROR Port-6443]: Port 6443 is in use",
+		"run `runos register --token <TOKEN> --aid <ACCOUNT_ID>` from the console",
+		"missing required flag --token. It is the short-lived registration token from the console",
+		"read the credentials in use: no such file",
 		"a_test_name_that_is_long_and_has_only_lower_case_letters_and_1_digit",
 	} {
 		if got := Mask(plain); got != plain {
@@ -95,6 +99,8 @@ func (n *noText) Error() string { return *n.word }
 // No call site has to think of the mask: the message, every field, a failure
 // block and the installer output go through it.
 func TestEveryTextGoesThroughTheMask(t *testing.T) {
+	// An error that panics does not end the agent, so the nil pointers below only
+	// lose their text.
 	const word = "plain-looking-word"
 	secret := "password=" + word
 	var buf bytes.Buffer
@@ -108,6 +114,10 @@ func TestEveryTextGoesThroughTheMask(t *testing.T) {
 	W("a", nil, "error", errors.New(secret), "reason", secret)
 	Ictx(ctx, "b", "list", []string{"tool", "--token", word}, "flat", []string{"one", "two"})
 	E("c", nil, "struct", struct{ Text string }{secret}, slog.Group("group", "inner", secret))
+	E("nil pointer in E", error(missing))
+	W("nil pointer in W", error(missing))
+	Ectx(t.Context(), "nil pointer in Ectx", error(missing))
+	Wctx(t.Context(), "nil pointer in Wctx", error(missing))
 	I("d", "nil pointer", error(missing), "nothing", nil, "channel", make(chan int))
 
 	r, w, err := os.Pipe()
@@ -130,13 +140,13 @@ func TestEveryTextGoesThroughTheMask(t *testing.T) {
 	if strings.Contains(got, word) {
 		t.Errorf("a text did not go through the mask:\n%s", got)
 	}
-	for _, want := range []string{`"count":3`, `"flat":["one","two"]`, `"nothing":null`, `"msg":"d"`, "a step", "cause password="} {
+	for _, want := range []string{`"count":3`, `"flat":["one","two"]`, `"nothing":null`, `"msg":"d"`, "nil pointer in E", "nil pointer in W", "nil pointer in Ectx", "nil pointer in Wctx", "a step", "cause password="} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the log lost %s:\n%s", want, got)
 		}
 	}
-	if n := strings.Count(buf.String(), `"source":{"function":"roslog.TestEveryTextGoesThroughTheMask"`); n != 4 {
-		t.Errorf("the source is right in %d of the calls without a context, want 4:\n%s", n, buf.String())
+	if n := strings.Count(buf.String(), `"source":{"function":"roslog.TestEveryTextGoesThroughTheMask"`); n != 6 {
+		t.Errorf("the source is right in %d of the calls without a context, want 6:\n%s", n, buf.String())
 	}
 }
 

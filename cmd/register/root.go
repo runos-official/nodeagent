@@ -67,7 +67,7 @@ func validateRegisterFlags() error {
 		return fmt.Errorf("missing required --server (the Nodeward host). Use the full registration command from the RunOS console; do not run register by hand")
 	}
 	if strings.TrimSpace(token) == "" {
-		return fmt.Errorf("missing required --token (the short-lived registration token from the console)")
+		return fmt.Errorf("missing required flag --token. It is the short-lived registration token from the console")
 	}
 	if strings.TrimSpace(aid) == "" {
 		return fmt.Errorf("missing required --aid (the account ID from the console)")

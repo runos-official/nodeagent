@@ -285,7 +285,7 @@ func (s *Store) Prepare() error {
 	}
 	live, err := s.readFiles("")
 	if err != nil {
-		return fmt.Errorf("read held credentials: %w", err)
+		return fmt.Errorf("read the credentials in use: %w", err)
 	}
 	if _, err := tls.X509KeyPair(live.CertPEM, live.KeyPEM); err != nil {
 		return fmt.Errorf("held key pair is not usable: %w", err)
@@ -345,7 +345,7 @@ func (s *Store) Adopt(m Material) error {
 	}
 	live, err := s.readFiles("")
 	if err != nil {
-		return fmt.Errorf("read held credentials: %w", err)
+		return fmt.Errorf("read the credentials in use: %w", err)
 	}
 	if digestsOf(live) != rec.Prev {
 		return ErrAdoptionSuperseded
