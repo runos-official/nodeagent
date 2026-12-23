@@ -196,3 +196,38 @@ func TestExpiredRemedyNamesNoHeldCertificateStep(t *testing.T) {
 		t.Fatal("certificate renew sent a request")
 	}
 }
+
+// TestStatusNamesTheOpeningDate (FCR 1289): the status says from when a renewal
+// is accepted, so nobody has to try the renew command to learn it.
+func TestStatusNamesTheOpeningDate(t *testing.T) {
+	notBefore := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		life  time.Duration
+		opens string
+	}{
+		{90 * 24 * time.Hour, "2030-02-28T00:00:00Z"}, // 30 days and 48 hours before the end
+		{12 * time.Hour, "2030-01-01T07:00:00Z"},      // 4 hours and 1 hour before the end
+	} {
+		timing := certpolicy.Evaluate(notBefore, notBefore.Add(tc.life), "node-under-test", notBefore)
+		if timing.DueAt.Before(timing.OpensAt()) {
+			t.Errorf("life %v: the agent renews at %v, before the window opens at %v", tc.life, timing.DueAt, timing.OpensAt())
+		}
+		var human, js bytes.Buffer
+		if err := writeStatus(&human, false, timing, nil, notBefore); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(human.String(), "Renewal opens:      "+tc.opens+"\n") {
+			t.Errorf("life %v: output = %q, want the opening date %s", tc.life, human.String(), tc.opens)
+		}
+		if err := writeStatus(&js, true, timing, nil, notBefore); err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(js.Bytes(), &m); err != nil {
+			t.Fatal(err)
+		}
+		if m["renewalOpensAt"] != tc.opens {
+			t.Errorf("life %v: renewalOpensAt = %v, want %s", tc.life, m["renewalOpensAt"], tc.opens)
+		}
+	}
+}

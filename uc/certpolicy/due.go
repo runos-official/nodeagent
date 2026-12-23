@@ -29,6 +29,21 @@ type Timing struct {
 	Remaining time.Duration
 }
 
+// windowMarginCap is the longest margin that Nodeward adds to a third of the
+// life when it opens the renewal window.
+const windowMarginCap = 48 * time.Hour
+
+// OpensAt is when Nodeward starts to accept a renewal of the certificate:
+// NotAfter - (Life/3 + min(48 h, Life/12)), the default rule of Nodeward. A
+// deployment can set another window, and then the refusal names the date. DueAt,
+// when the agent renews by itself, is never before OpensAt.
+func (t Timing) OpensAt() time.Time {
+	if t.Life <= 0 {
+		return t.NotAfter
+	}
+	return t.NotAfter.Add(-(t.Life/3 + min(windowMarginCap, t.Life/12)))
+}
+
 // Evaluate gives the renewal timing of a certificate with the given
 // validity for the node nodeID at the time now.
 //
