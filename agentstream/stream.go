@@ -99,13 +99,13 @@ func startInstructionStreamHandler(ctx context.Context, stream l2sec.Nodeward_No
 				roslog.E("Error receiving instruction", err)
 				return
 			case instruction := <-recvChan:
-				roslog.I("Received instruction", "type", instruction.Type, "tag", instruction.Tag)
-
 				// Check if this is a response to an outbound message
 				if HandleInstructionAsResponse(instruction) {
 					// If it was handled as a response, we're done
 					continue
 				}
+
+				roslog.I("Received instruction", "type", instruction.Type, "tag", instruction.Tag)
 
 				// A SESSION IS NOT AN INSTRUCTION (goal 31, decision 1). Handled here, on the
 				// receiver, beside HandleInstructionAsResponse and BEFORE the pool, so an

@@ -31,6 +31,9 @@ type heartbeatRequest struct {
 	RolesKnown        bool   `json:"rolesKnown"`
 }
 
+// heartbeatMessageType is the wire type of a node agent heartbeat.
+const heartbeatMessageType = "NodeAgentHeartbeatToServer"
+
 const nodeAgentHeartbeatInterval = 5 * time.Second
 
 // heartbeatNodeState is the Kubernetes part of one heartbeat: the roles and the
@@ -76,7 +79,7 @@ func NodeAgentHeartbeat() error {
 
 	requestMsg := &l2sec.FromNodeAgent{
 		JsonB64: heartbeatRequestJsonB64, // No data needed
-		Type:    "NodeAgentHeartbeatToServer",
+		Type:    heartbeatMessageType,
 	}
 
 	// Send the request and wait for a response with a timeout

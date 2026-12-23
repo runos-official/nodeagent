@@ -7,11 +7,14 @@ import (
 	"time"
 )
 
+// controlPlaneNodesQueryType is the wire type of the control plane poll.
+const controlPlaneNodesQueryType = "GetControlPlaneNodes"
+
 // GetCPNodes asks Nodeward for the current set of control plane node addresses.
 func GetCPNodes() ([]string, error) {
 	requestMsg := &l2sec.FromNodeAgent{
 		JsonB64: "", // No data needed
-		Type:    "GetControlPlaneNodes",
+		Type:    controlPlaneNodesQueryType,
 	}
 
 	// Send the request and wait for response with a timeout

@@ -18,6 +18,7 @@ as the GitHub release notes, so every released version needs a section here.
 - `runos certificate renew` gives the next step that fits the refusal: when the renewal opens, that the agent must be updated, or that an operator must act. Before, every refusal ended in "retry shortly", also when a retry could not help. A failure that can pass keeps the retry advice.
 - `runos preflight` reports an install that runs at the same time. It now tests the lock that `runos install` holds (`/run/runos/node-install.lock`). Before, it tested a lock that nothing took, so the check could not fail.
 - `runos uninstall` keeps the incomplete install record while `/etc/kubernetes/kubelet.conf` or `/etc/kubernetes/admin.conf` remains after a failed wipe, so automatic security updates stay refused on that node. Before, it removed the record after every uninstall.
+- The agent log no longer grows with every periodic pass. The line `Setting WireGuard peer` appears at INFO only for a new or changed peer, and the lines of the heartbeat and of the control plane poll moved to DEBUG. Instructions from the control plane and failures are logged as before.
 
 ## v1.10.1
 

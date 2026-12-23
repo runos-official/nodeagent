@@ -75,6 +75,13 @@ func setGlobalStream(client l2sec.Nodeward_NodeAgentStreamClient) *streamEpoch {
 	return beginStreamEpoch(client != nil)
 }
 
+// periodicMessages are the types that the agent sends every few seconds. At
+// INFO their lines hide the real events in /var/log/runos.log.
+var periodicMessages = map[string]bool{
+	heartbeatMessageType:       true,
+	controlPlaneNodesQueryType: true,
+}
+
 // SendToNodeward sends a message to Nodeward.
 //
 // This is the CONTROL path: instruction responses, status, everything the agent sends today. Its
@@ -111,7 +118,11 @@ func SendToNodeward(msg *l2sec.FromNodeAgent) error {
 		return err
 	}
 
-	roslog.I("Sent message to Nodeward", "type", msg.Type, "tag", msg.Tag, "bytes", payloadBytes)
+	logSent := roslog.I
+	if periodicMessages[msg.Type] {
+		logSent = roslog.D
+	}
+	logSent("Sent message to Nodeward", "type", msg.Type, "tag", msg.Tag, "bytes", payloadBytes)
 	return nil
 }
 
@@ -233,7 +244,7 @@ func HandleInstructionAsResponse(instruction *l2sec.ToNodeAgent) bool {
 		select {
 		case responseChan <- instruction:
 			// Successfully delivered the response
-			roslog.I("Delivered response", "tag", tag)
+			roslog.D("Delivered response", "type", instruction.Type, "tag", tag)
 			return true
 		default:
 			// Channel is full or closed
