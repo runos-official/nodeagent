@@ -7,6 +7,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The release pipeline extracts the section matching the pushed tag (`## vX.Y.Z`)
 as the GitHub release notes, so every released version needs a section here.
 
+## v1.10.2
+
+### Fixed
+
+- A patch facts report that a local command asks for (`runos install`, `runos maintenance packages`, `runos maintenance auto-security on|off`) leaves within seconds also in the first minutes after an agent start. Before, the agent read the request only at its start and after its first scheduled pass, which can be 15 minutes later.
+
 ## v1.10.1
 
 ### Fixed

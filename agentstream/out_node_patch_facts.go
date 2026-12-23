@@ -503,24 +503,25 @@ func startPatchFactsReporter(ctx context.Context, reporter *patchFactsReporter, 
 			roslog.E("Could not consume the node patch facts install trigger", err)
 		}
 
-		firstTimer := time.NewTimer(firstAfter)
-		defer firstTimer.Stop()
-		select {
-		case <-ctx.Done():
+		// The marker poll starts before the first scheduled pass, which can be
+		// a whole interval away: a marker must not wait for it.
+		markerTicker := time.NewTicker(patchFactsMarkerPoll)
+		defer markerTicker.Stop()
+		beforeFirst, cancelFirst := context.WithTimeout(ctx, firstAfter)
+		runPatchFactsDaemonSchedule(beforeFirst, reporter, nil, markerTicker.C, marker, ownerUID)
+		cancelFirst()
+		if ctx.Err() != nil {
 			workers.Wait()
 			return
-		case <-firstTimer.C:
-			if err := reporter.trigger(patchfacts.Options{SlowPass: true}); err != nil {
-				roslog.E("Could not collect scheduled node patch facts", err)
-			}
+		}
+		if err := reporter.trigger(patchfacts.Options{SlowPass: true}); err != nil {
+			roslog.E("Could not collect scheduled node patch facts", err)
 		}
 		// Start the recurring interval after the randomized first pass. Starting
 		// both timers together could put the first two reports less than fifteen
 		// minutes apart.
 		ticker := time.NewTicker(NodePatchFactsInterval)
 		defer ticker.Stop()
-		markerTicker := time.NewTicker(patchFactsMarkerPoll)
-		defer markerTicker.Stop()
 		runPatchFactsDaemonSchedule(ctx, reporter, ticker.C, markerTicker.C, marker, ownerUID)
 		workers.Wait()
 	}()
