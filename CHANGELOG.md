@@ -16,6 +16,7 @@ as the GitHub release notes, so every released version needs a section here.
 - A heartbeat no longer waits for the external IP lookup. The lookup runs beside the heartbeat, and the heartbeat carries the last known address. Before, a lookup provider that hung held each heartbeat back by up to 5 seconds, and by up to 15 seconds with three of them. While the agent knows no address yet, a heartbeat waits at most 2 seconds.
 - The patch facts record no longer notes a field error for `lastPackageRunAt` when the agent read the apt history and found no run that finished without an error. `lastPackageRunAt` is then null with no field error, which means that the node never ran one. A history that cannot be read stays a field error.
 - `runos certificate renew` gives the next step that fits the refusal: when the renewal opens, that the agent must be updated, or that an operator must act. Before, every refusal ended in "retry shortly", also when a retry could not help. A failure that can pass keeps the retry advice.
+- `runos preflight` reports an install that runs at the same time. It now tests the lock that `runos install` holds (`/run/runos/node-install.lock`). Before, it tested a lock that nothing took, so the check could not fail.
 
 ## v1.10.1
 
