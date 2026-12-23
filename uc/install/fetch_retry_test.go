@@ -1,6 +1,7 @@
 package install
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -145,5 +146,34 @@ func TestFetchWaitForControlPlaneKeepsItsPoll(t *testing.T) {
 	}
 	if len(sleeps) != 1 || sleeps[0] != waitForControlPlanePoll {
 		t.Fatalf("waits = %v, want one poll of %s", sleeps, waitForControlPlanePoll)
+	}
+}
+
+// Only an error that can come from the network gives the advice to check the
+// network. A refusal is an answer, so the port works (FCR 891).
+func TestFetchNamesTheNetworkOnlyForATransportError(t *testing.T) {
+	stubInstallErrorReport(t)
+	for _, tc := range []struct {
+		name    string
+		errs    []error
+		network bool
+	}{
+		{"unreachable", unavailable(100), true},
+		{"refused by the application", []error{status.Error(codes.Internal, "could not upload the cluster certificates")}, false},
+		{"not permitted", []error{status.Error(codes.PermissionDenied, "node is not registered")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &scriptedFetch{errs: tc.errs}
+			_, err := fetchInstallCommands(f.fetch, newFetchRetryBackoff(), func(time.Duration) {})
+			if err == nil {
+				t.Fatal("want an error")
+			}
+			if got := strings.Contains(err.Error(), "TCP 9192"); got != tc.network {
+				t.Errorf("port advice = %v, want %v: %v", got, tc.network, err)
+			}
+			if reason := status.Convert(tc.errs[0]).Message(); !strings.Contains(err.Error(), reason) {
+				t.Errorf("the reason %q is lost: %v", reason, err)
+			}
+		})
 	}
 }
