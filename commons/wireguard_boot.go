@@ -105,7 +105,7 @@ func EnsureWg0BootOrder() {
 	if changed || dropInRemoved {
 		roslog.I("Restored the wg0 unit; wg0 will start at the next boot without waiting on dnsmasq", "path", WgQuickUnitPath, "dropInRemoved", dropInRemoved)
 		if out, err := exec.Command("systemctl", "daemon-reload").CombinedOutput(); err != nil {
-			roslog.W("systemctl daemon-reload failed after restoring the wg0 unit; it applies at the next reload", err, "output", string(out))
+			roslog.W("systemctl daemon-reload failed after restoring the wg0 unit; it applies at the next reload", err, "output", roslog.Mask(string(out)))
 		}
 	}
 	clearFailedWg0Unit()
@@ -141,7 +141,7 @@ func clearFailedWg0Unit() {
 		return
 	}
 	if out, err := systemctlRun("reset-failed", wg0UnitName); err != nil {
-		roslog.W("Could not clear the failed wg0 unit; the node keeps reporting degraded", err, "unit", wg0UnitName, "output", out)
+		roslog.W("Could not clear the failed wg0 unit; the node keeps reporting degraded", err, "unit", wg0UnitName, "output", roslog.Mask(out))
 		return
 	}
 	// Reload UNCONDITIONALLY before the start, not only when this run rewrote the file. A previous
@@ -151,10 +151,10 @@ func clearFailedWg0Unit() {
 	// through every agent start until its next reboot. This branch only runs on a failed unit, so a
 	// healthy node still pays exactly one is-failed read.
 	if out, err := systemctlRun("daemon-reload"); err != nil {
-		roslog.W("daemon-reload failed before repairing the wg0 unit; the start may run a stale unit", err, "output", out)
+		roslog.W("daemon-reload failed before repairing the wg0 unit; the start may run a stale unit", err, "output", roslog.Mask(out))
 	}
 	if out, err := systemctlRun("start", wg0UnitName); err != nil {
-		roslog.W("Cleared the failed wg0 unit but could not start it; it starts at the next boot", err, "unit", wg0UnitName, "output", out)
+		roslog.W("Cleared the failed wg0 unit but could not start it; it starts at the next boot", err, "unit", wg0UnitName, "output", roslog.Mask(out))
 		return
 	}
 	roslog.I("Repaired the wg0 unit: it was failed while wg0 was up, so the node reported degraded", "unit", wg0UnitName)

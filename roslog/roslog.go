@@ -213,7 +213,7 @@ func logWithCallerAndContext(ctx context.Context, level slog.Level, msg string, 
 // Convenience functions (non-context)
 func E(msg string, err error, args ...any) {
 	if err != nil {
-		args = append(args, slog.Any("error", err))
+		args = append(args, slog.String("error", errorText(err)))
 	}
 	logWithCaller(slog.LevelError, msg, args...)
 }
@@ -221,7 +221,7 @@ func E(msg string, err error, args ...any) {
 // W logs msg at warn level, attaching err as an "error" field when non-nil.
 func W(msg string, err error, args ...any) {
 	if err != nil {
-		args = append(args, slog.Any("error", err))
+		args = append(args, slog.String("error", errorText(err)))
 	}
 	logWithCaller(slog.LevelWarn, msg, args...)
 }
@@ -239,7 +239,7 @@ func D(msg string, args ...any) {
 // Context-aware convenience functions
 func Ectx(ctx context.Context, msg string, err error, args ...any) {
 	if err != nil {
-		args = append(args, slog.Any("error", err))
+		args = append(args, slog.String("error", errorText(err)))
 	}
 	logWithCallerAndContext(ctx, slog.LevelError, msg, 2, args...)
 }
@@ -247,7 +247,7 @@ func Ectx(ctx context.Context, msg string, err error, args ...any) {
 // Wctx logs msg at warn level with fields carried on ctx, attaching err when non-nil.
 func Wctx(ctx context.Context, msg string, err error, args ...any) {
 	if err != nil {
-		args = append(args, slog.Any("error", err))
+		args = append(args, slog.String("error", errorText(err)))
 	}
 	logWithCallerAndContext(ctx, slog.LevelWarn, msg, 2, args...)
 }

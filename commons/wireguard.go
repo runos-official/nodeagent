@@ -120,7 +120,7 @@ func SetWgPeer(pubKey, allowedIP, endpointIP string, extraAllowedIPs []string) e
 	cmd := exec.Command("wg", args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		loggedWgPeers.Delete(pubKey)
-		roslog.E("wg set failed", err, "output", string(out))
+		roslog.E("wg set failed", err, "output", roslog.Mask(string(out)))
 		return fmt.Errorf("wg set failed: %w (%s)", err, string(out))
 	}
 	loggedWgPeers.Store(pubKey, setting)

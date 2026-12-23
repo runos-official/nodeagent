@@ -241,14 +241,14 @@ func ApplyPeerRoutes(desired []WgPeer) {
 	add, remove := PlanPeerRoutes(prefixes, local, desired, current)
 	for _, dst := range remove {
 		if out, err := exec.Command("ip", "route", "del", dst+"/32", "dev", wgInterface, "protocol", PeerRouteProto).CombinedOutput(); err != nil {
-			roslog.E("Could not remove a peer route", err, "dst", dst, "output", string(out))
+			roslog.E("Could not remove a peer route", err, "dst", dst, "output", roslog.Mask(string(out)))
 			continue
 		}
 		roslog.I("Removed peer route", "dst", dst)
 	}
 	for _, dst := range add {
 		if out, err := exec.Command("ip", "route", "replace", dst+"/32", "dev", wgInterface, "protocol", PeerRouteProto).CombinedOutput(); err != nil {
-			roslog.E("Could not add a peer route", err, "dst", dst, "output", string(out))
+			roslog.E("Could not add a peer route", err, "dst", dst, "output", roslog.Mask(string(out)))
 			continue
 		}
 		roslog.I("Added peer route", "dst", dst)

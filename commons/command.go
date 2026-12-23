@@ -24,22 +24,28 @@ import (
 // on errors.Is(err, ErrCommandHung) rather than matching on message text.
 var ErrCommandHung = errors.New("command hung")
 
-// secretAssignRe matches secret-bearing assignments in a command line:
-//   - shell/env style:  PASSWORD=foo, MY_TOKEN='bar', api_secret="baz"
-//   - flag style:       --password foo, --token=bar, -p baz
-//
-// The value (group 2) is replaced with a placeholder so the command name and
-// structure stay legible for debugging while the secret never reaches the log.
-var secretAssignRe = regexp.MustCompile(
-	`(?i)((?:[A-Za-z_][A-Za-z0-9_]*)?(?:password|passwd|secret|token|apikey|api_key|access_key|auth|credential|bearer|private_key)[A-Za-z0-9_]*\s*[=:]\s*|--?(?:password|passwd|secret|token|apikey|api-key|api_key|auth|credential|bearer)(?:[= ])\s*)(['"]?[^'"\s]+['"]?)`)
-
-// redactSecrets returns command with the values of any secret-bearing
-// assignments masked, so command lines can be logged without leaking passwords,
-// tokens or keys passed inline (a live log previously contained PASSWORD="...").
-// It is conservative: it keeps the command and flag NAMES, redacting only the
-// matched value.
+// redactSecrets returns command with its secrets masked. It is for a command that
+// the agent itself builds. For a command from Nodeward see commandFacts.
 func redactSecrets(command string) string {
-	return secretAssignRe.ReplaceAllString(command, "${1}[REDACTED]")
+	return roslog.Mask(command)
+}
+
+// programRe is the shape of a program name. The first word of a shell text can
+// also be an assignment, so only this shape goes to the log.
+var programRe = regexp.MustCompile(`^[A-Za-z0-9_./-]{1,64}$`)
+
+// commandFacts describes a command from Nodeward by its program and its size.
+func commandFacts(command string) []any {
+	program := "shell"
+	if words := strings.Fields(command); len(words) > 0 && programRe.MatchString(words[0]) {
+		program = words[0]
+	}
+	return []any{"program", program, "commandBytes", len(command)}
+}
+
+func describeCommand(command string) string {
+	facts := commandFacts(command)
+	return fmt.Sprintf("%v (%v bytes)", facts[1], facts[3])
 }
 
 // ExecuteCommandStreaming runs a shell command and invokes onLine for every
@@ -67,7 +73,7 @@ func ExecuteArgvGetResponse(name string, args ...string) (string, error) {
 	roslog.I("Executing direct command", "target", name, "args", redactArgs(args))
 	output, err := exec.Command(name, args...).CombinedOutput()
 	outputString := string(output)
-	roslog.I("Command output", "output", outputString)
+	roslog.I("Command output", "output", roslog.Mask(outputString))
 	if err != nil {
 		roslog.E("Command execution failed", err)
 	}
@@ -89,7 +95,7 @@ func executeArgvTimeout(timeout time.Duration, env []string, name string, args .
 	cmd.WaitDelay = 5 * time.Second
 	output, err := cmd.CombinedOutput()
 	outputString := string(output)
-	roslog.I("Command output", "output", outputString)
+	roslog.I("Command output", "output", roslog.Mask(outputString))
 	if ctx.Err() == context.DeadlineExceeded {
 		err = fmt.Errorf("%s did not finish within %s: %w", name, timeout, ctx.Err())
 	}
@@ -151,7 +157,7 @@ func streamCommand(cmd *exec.Cmd, onLine func(string)) (string, error) {
 
 	waitErr := cmd.Wait()
 	output := collected.String()
-	roslog.I("Command output", "output", output)
+	roslog.I("Command output", "output", roslog.Mask(output))
 
 	return output, waitErr
 }
@@ -170,7 +176,7 @@ func ProcessInstallCommandsStatusAware(commandList *l2sec.InstallCommandList) er
 	// the install came.
 	lastStatus := ""
 
-	for _, cmd := range commandList.Commands {
+	for i, cmd := range commandList.Commands {
 		// Handle STATUS_UPDATE: echo commands
 		if strings.HasPrefix(cmd.Command, "echo STATUS_UPDATE:") {
 			statusMsg := strings.TrimPrefix(cmd.Command, "echo STATUS_UPDATE:")
@@ -226,7 +232,11 @@ func ProcessInstallCommandsStatusAware(commandList *l2sec.InstallCommandList) er
 			continue
 		}
 
-		// Execute the actual command
+		// Execute the actual command. The log names its place in the list, because
+		// it does not hold its text.
+		ctx := roslog.ContextWithLogFields(ctx, map[string]any{
+			"step": i + 1, "steps": len(commandList.Commands), "installStatus": lastStatus,
+		})
 		res, err := ExecuteCommandGetResponse2Install(ctx, cmd.Command, cmd.IgnoreFailure)
 
 		// Forward any NODELOG_WARN: lines from the command output as user-facing
@@ -247,12 +257,11 @@ func ProcessInstallCommandsStatusAware(commandList *l2sec.InstallCommandList) er
 		}
 
 		if err != nil {
-			redactedCmd := redactSecrets(cmd.Command)
-			// Full raw detail (command + error + output) is durable in
-			// /var/log/runos.log only; it is deliberately kept OUT of the
+			// The step, the error and the masked output are in
+			// /var/log/runos.log only; they are deliberately kept OUT of the
 			// customer-facing nodelog below.
-			logMessage := fmt.Sprintf("Command failed: %s\nError: %v\nOutput: %s", redactedCmd, err, res)
-			roslog.E("Install command failed", err, "command", redactedCmd, "output", res)
+			logMessage := fmt.Sprintf("Command failed: step %d of %d, %s\nError: %v\nOutput: %s",
+				i+1, len(commandList.Commands), describeCommand(cmd.Command), err, roslog.Mask(res))
 
 			// Classify the failure into a stable code + plain-language cause +
 			// remedy for the console node page (rendered verbatim in the Events
@@ -304,7 +313,7 @@ func ExecuteCommandGetResponse(command string) string {
 		return ""
 	}
 
-	roslog.I("Command output", "output", string(output))
+	roslog.I("Command output", "output", roslog.Mask(string(output)))
 
 	return string(output)
 }
@@ -369,7 +378,7 @@ func ExecuteDirectCommandGetResponse(target string, withLog bool, args ...string
 	outputString := string(output)
 
 	if withLog {
-		roslog.I("Command output", "output", outputString)
+		roslog.I("Command output", "output", roslog.Mask(outputString))
 	}
 
 	return &outputString, nil
@@ -449,7 +458,7 @@ func ExecuteCommandGetResponse2(command string) (string, error) {
 		output, err := executeCommandWithActivityTimeout(command, 60*time.Second, 3)
 
 		// Log output regardless of error
-		roslog.I("Command output", "output", output)
+		roslog.I("Command output", "output", roslog.Mask(output))
 
 		if err != nil {
 			roslog.E("Command execution failed after retries", err)
@@ -468,7 +477,7 @@ func ExecuteCommandGetResponse2(command string) (string, error) {
 	outputString := string(output)
 
 	// Log output regardless of error
-	roslog.I("Command output", "output", outputString)
+	roslog.I("Command output", "output", roslog.Mask(outputString))
 
 	if err != nil {
 		roslog.E("Command execution failed", err)
@@ -484,10 +493,10 @@ func ExecuteCommandGetResponse2(command string) (string, error) {
 // three so a hung non-fatal command costs ~60s instead of ~3 minutes.
 func ExecuteCommandGetResponse2Install(ctx context.Context, command string, ignoreFailure bool) (string, error) {
 	// Log to file for debugging/audit trail (with context for phase tagging)
-	roslog.Ictx(ctx, "Executing install command", "command", redactSecrets(command))
+	roslog.Ictx(ctx, "Executing install command", commandFacts(command)...)
 
-	// Display the command under the progress bar
-	roslog.SetCurrentCommand(command)
+	// Display the command under the progress bar (a terminal only, never the log)
+	roslog.SetCurrentCommand(roslog.Mask(command))
 	defer roslog.SetCurrentCommand("") // Clear command display when done
 
 	// Check if this command should use retryable execution with activity monitoring
@@ -505,14 +514,14 @@ func ExecuteCommandGetResponse2Install(ctx context.Context, command string, igno
 		output, err := executeCommandWithActivityTimeoutInstall(command, timeout, retries)
 
 		// Log output to file (not stdout) with context
-		roslog.Ictx(ctx, "Install command output", "output", output)
+		roslog.Ictx(ctx, "Install command output", "outputBytes", len(output))
 
 		if err != nil {
-			roslog.Ectx(ctx, "Install command failed", err, "command", redactSecrets(command))
+			roslog.Ectx(ctx, "Install command failed", err, append(commandFacts(command), "output", roslog.Mask(output))...)
 			// Also show on stdout for immediate visibility
-			roslog.InstallError(fmt.Sprintf("Command failed: %s", redactSecrets(command)))
+			roslog.InstallError("Command failed: " + describeCommand(command))
 			if len(output) > 0 {
-				roslog.InstallError(fmt.Sprintf("Output: %s", strings.TrimSpace(output)))
+				roslog.InstallError(fmt.Sprintf("Output: %s", strings.TrimSpace(roslog.Mask(output))))
 			}
 			return output, err
 		}
@@ -527,15 +536,15 @@ func ExecuteCommandGetResponse2Install(ctx context.Context, command string, igno
 	outputString := string(output)
 
 	// Log output to file (not stdout) with context
-	roslog.Ictx(ctx, "Install command output", "output", outputString)
+	roslog.Ictx(ctx, "Install command output", "outputBytes", len(outputString))
 
 	if err != nil {
 		err = describeExitError(err)
-		roslog.Ectx(ctx, "Install command failed", err, "command", redactSecrets(command))
+		roslog.Ectx(ctx, "Install command failed", err, append(commandFacts(command), "output", roslog.Mask(outputString))...)
 		// Also show on stdout for immediate visibility
-		roslog.InstallError(fmt.Sprintf("Command failed: %s", redactSecrets(command)))
+		roslog.InstallError("Command failed: " + describeCommand(command))
 		if len(outputString) > 0 {
-			roslog.InstallError(fmt.Sprintf("Output: %s", strings.TrimSpace(outputString)))
+			roslog.InstallError(fmt.Sprintf("Output: %s", strings.TrimSpace(roslog.Mask(outputString))))
 		}
 		return outputString, err
 	}
@@ -589,7 +598,7 @@ func executeCommandWithActivityTimeoutInstall(command string, inactivityTimeout 
 		lastOutput = output
 		switch {
 		case timedOut:
-			tail := lastNLines(lastOutput, 10)
+			tail := roslog.Mask(lastNLines(lastOutput, 10))
 			if tail == "" {
 				lastErr = fmt.Errorf("%w (no output for %v); produced no output before silence", ErrCommandHung, inactivityTimeout)
 			} else {

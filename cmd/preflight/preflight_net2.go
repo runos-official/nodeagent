@@ -198,7 +198,7 @@ func checkAptSourcesUsable() error {
 			// Returning a vague block risks a false positive (transient mirror
 			// blip, momentary lock). Warn softly and let other network checks
 			// speak; do NOT block.
-			roslog.W("apt-get update returned non-zero but the cause was unclear; not blocking", err, "output", nwTrimAptNoise(out))
+			roslog.W("apt-get update returned non-zero but the cause was unclear; not blocking", err, "output", roslog.Mask(nwTrimAptNoise(out)))
 			return nil
 		}
 	}

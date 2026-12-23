@@ -100,7 +100,7 @@ func RemoveEtcdMemberDirect(memberID string) error {
 		return fmt.Errorf("failed to remove etcd member: %v, output: %s", err, string(output))
 	}
 
-	roslog.I("Member removal command executed", "output", string(output))
+	roslog.I("Member removal command executed", "output", roslog.Mask(string(output)))
 
 	// Step 5: Wait for removal to propagate and verify
 	maxRetries := 30 // 30 seconds max wait

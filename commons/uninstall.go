@@ -262,7 +262,7 @@ func step(command string) {
 func criticalStep(label, command string) bool {
 	out, err := ExecuteCommandGetResponse2(command)
 	if err != nil {
-		roslog.E("Uninstall critical step failed", err, "step", label, "output", out)
+		roslog.E("Uninstall critical step failed", err, "step", label, "output", roslog.Mask(out))
 		return false
 	}
 	return true
