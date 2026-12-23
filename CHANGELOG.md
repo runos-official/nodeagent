@@ -22,6 +22,10 @@ as the GitHub release notes, so every released version needs a section here.
 - `runos certificate status` shows when the renewal opens (`renewalOpensAt` with `--json`), and the help text names the renewal window.
 - The agent log no longer grows with every periodic pass. The line `Setting WireGuard peer` appears at INFO only for a new or changed peer, and the lines of the heartbeat and of the control plane poll moved to DEBUG. Instructions from the control plane and failures are logged as before.
 
+### Security
+
+- The agent builds with Go 1.26.12 instead of Go 1.26.11, and golang.org/x/net moves from v0.60.0 to v0.64.0 (GO-2026-7037, GO-2026-7039, GO-2026-7049, GO-2026-7051, GO-2026-7052).
+
 ## v1.10.1
 
 ### Fixed
