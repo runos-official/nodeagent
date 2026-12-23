@@ -15,6 +15,7 @@ as the GitHub release notes, so every released version needs a section here.
 - The node event of a failed install command names the last install status in plain words. Before, a failure that the agent could not classify printed the whole shell command in the event. The command stays in `/var/log/runos.log`. A failure because another process holds the dpkg database lock now reads as a held package lock (`NA_APT_LOCK`) and no longer as missing privileges.
 - A heartbeat no longer waits for the external IP lookup. The lookup runs beside the heartbeat, and the heartbeat carries the last known address. Before, a lookup provider that hung held each heartbeat back by up to 5 seconds, and by up to 15 seconds with three of them. While the agent knows no address yet, a heartbeat waits at most 2 seconds.
 - The patch facts record no longer notes a field error for `lastPackageRunAt` when the agent read the apt history and found no run that finished without an error. `lastPackageRunAt` is then null with no field error, which means that the node never ran one. A history that cannot be read stays a field error.
+- `runos certificate renew` gives the next step that fits the refusal: when the renewal opens, that the agent must be updated, or that an operator must act. Before, every refusal ended in "retry shortly", also when a retry could not help. A failure that can pass keeps the retry advice.
 
 ## v1.10.1
 
