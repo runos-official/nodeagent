@@ -18,10 +18,11 @@ var contentKeys = map[string]bool{
 	"output": true, "stdout": true, "stderr": true, "command": true, "cmd": true, "args": true, "body": true, "response": true,
 	"payload": true, "request": true, "manifest": true, "patch": true, "values": true, "params": true, "query": true, "url": true,
 	"script": true, "content": true, "contents": true, "data": true, "json": true, "yaml": true, "headers": true, "env": true,
+	"proxy": true,
 }
 
 // safeCalls give a size or a masked text.
-var safeCalls = map[string]bool{"len": true, "Mask": true, "redactSecrets": true, "redactArgs": true, "commandFacts": true}
+var safeCalls = map[string]bool{"len": true, "Mask": true, "redactSecrets": true, "redactArgs": true, "commandFacts": true, "proxyAddress": true}
 
 // knownFields are fields with such a name whose value was read and is not
 // content. Add one only after you know every value that it can have.

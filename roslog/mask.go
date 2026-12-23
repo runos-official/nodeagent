@@ -1,7 +1,9 @@
 package roslog
 
 import (
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/url"
 	"regexp"
 	"strings"
@@ -24,6 +26,9 @@ var (
 	jwtRe     = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
 	hexKeyRe  = regexp.MustCompile(`\b(?:sha256:)?[0-9a-fA-F]{64}\b`)
 	base64Re  = regexp.MustCompile(`[A-Za-z0-9+/]{40,}={0,2}`)
+	// The token forms of RunOS.
+	runosRe  = regexp.MustCompile(`\b(runos_[a-z]{2,12}_[A-Za-z0-9-]+)\.[A-Za-z0-9_-]{20,}`)
+	prefixRe = regexp.MustCompile(`\b[a-z]{2,8}_[A-Za-z0-9_-]{43}`)
 )
 
 // Mask replaces the secrets that text shows by name or by shape. It is for text
@@ -37,6 +42,13 @@ func Mask(text string) string {
 	text = userRe.ReplaceAllString(text, "${1}:"+masked+"@")
 	text = jwtRe.ReplaceAllString(text, masked)
 	text = kubeadmRe.ReplaceAllString(text, masked)
+	text = runosRe.ReplaceAllString(text, "${1}."+masked)
+	text = prefixRe.ReplaceAllStringFunc(text, func(m string) string {
+		if strings.ContainsAny(m, "0123456789") && strings.ToLower(m) != m {
+			return masked
+		}
+		return m // a long name
+	})
 	text = hexKeyRe.ReplaceAllStringFunc(text, func(m string) string {
 		if strings.HasPrefix(m, "sha256:") {
 			return m // a public digest
@@ -50,6 +62,49 @@ func Mask(text string) string {
 		}
 		return m // a long path
 	})
+}
+
+// maskAttr masks every text in a log field. The stack of a panic stays as it is.
+func maskAttr(a slog.Attr) (out slog.Attr) {
+	defer func() {
+		if recover() != nil { // a nil pointer behind an interface, for example
+			out = slog.String(a.Key, "(a value that does not print)")
+		}
+	}()
+	if a.Key == "stack" {
+		return a
+	}
+	v := a.Value.Resolve()
+	switch v.Kind() {
+	case slog.KindString:
+		return slog.String(a.Key, Mask(v.String()))
+	case slog.KindGroup:
+		var fields []slog.Attr
+		for _, field := range v.Group() {
+			fields = append(fields, maskAttr(field))
+		}
+		return slog.Attr{Key: a.Key, Value: slog.GroupValue(fields...)}
+	case slog.KindAny:
+		var text string
+		switch x := v.Any().(type) {
+		case nil:
+			return a
+		case error:
+			return slog.String(a.Key, errorText(x))
+		case []string:
+			text = strings.Join(x, " ") // a flag and its value can be two items
+		default:
+			b, err := json.Marshal(x)
+			if err != nil {
+				return slog.String(a.Key, "(a value that does not print)")
+			}
+			text = string(b)
+		}
+		if m := Mask(text); m != text {
+			return slog.String(a.Key, m)
+		}
+	}
+	return a
 }
 
 // errorText is the text of err for the log. An error whose full text can hold a

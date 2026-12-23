@@ -144,7 +144,7 @@ func runChecksSkipping(checks []check, skip map[string]bool) error {
 func reportFatal(c check, err error) {
 	roslog.E("preflight check failed", err, "check", c.name)
 	fmt.Fprintf(os.Stderr, "\n%s%s✗ FAILED:%s %s\n  %s\n",
-		roslog.ColorBold, roslog.ColorRed, roslog.ColorReset, c.name, indentLines(err.Error()))
+		roslog.ColorBold, roslog.ColorRed, roslog.ColorReset, c.name, indentLines(roslog.Mask(err.Error())))
 	fmt.Fprintf(os.Stderr, "\n  %s\n", roslog.SupportLine)
 }
 
@@ -155,7 +155,7 @@ func reportFatal(c check, err error) {
 func report(blocks, warns []finding) error {
 	for _, w := range warns {
 		fmt.Fprintf(os.Stderr, "\n%s⚠ WARNING [%s]:%s %s\n",
-			roslog.ColorYellow, w.name, roslog.ColorReset, indentLines(w.err.Error()))
+			roslog.ColorYellow, w.name, roslog.ColorReset, indentLines(roslog.Mask(w.err.Error())))
 	}
 
 	if len(blocks) == 0 {
@@ -165,7 +165,7 @@ func report(blocks, warns []finding) error {
 	for _, b := range blocks {
 		roslog.E("preflight check failed", b.err, "check", b.name)
 		fmt.Fprintf(os.Stderr, "\n%s%s✗ BLOCKED [%s]:%s %s\n",
-			roslog.ColorBold, roslog.ColorRed, b.name, roslog.ColorReset, indentLines(b.err.Error()))
+			roslog.ColorBold, roslog.ColorRed, b.name, roslog.ColorReset, indentLines(roslog.Mask(b.err.Error())))
 	}
 	fmt.Fprintf(os.Stderr, "\n%s%d blocking issue(s) must be fixed before installation — nothing has been installed.%s\n",
 		roslog.ColorBold, len(blocks), roslog.ColorReset)

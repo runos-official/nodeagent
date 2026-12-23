@@ -288,7 +288,7 @@ func runAgent() {
 	startAutoSecurityCheck(rootCtx)
 
 	// Once per node: the lines of earlier versions in the agent log.
-	startLogCleanup(logcleanup.Run)
+	startLogCleanup(rootCtx, sleepCtx, logcleanup.Run)
 
 	runAgentWith(rootCtx, agentDeps{})
 

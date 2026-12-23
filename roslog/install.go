@@ -288,6 +288,7 @@ func formatDuration(d time.Duration) string {
 
 // InstallInfo prints an info message (moves cursor down to avoid overwriting progress bar)
 func InstallInfo(msg string) {
+	msg = Mask(msg)
 	clearProgressLine()
 	timestamp := time.Now().Format("15:04:05")
 	fmt.Printf("%s%s %sℹ%s %s\n", ColorBold, timestamp, ColorBlue, ColorReset, msg)
@@ -296,6 +297,7 @@ func InstallInfo(msg string) {
 
 // InstallSuccess prints a success message
 func InstallSuccess(msg string) {
+	msg = Mask(msg)
 	clearProgressLine()
 	timestamp := time.Now().Format("15:04:05")
 	fmt.Printf("%s%s %s✓%s %s\n", ColorBold, timestamp, ColorGreen, ColorReset, msg)
@@ -304,6 +306,7 @@ func InstallSuccess(msg string) {
 
 // InstallWarning prints a warning message
 func InstallWarning(msg string) {
+	msg = Mask(msg)
 	clearProgressLine()
 	timestamp := time.Now().Format("15:04:05")
 	fmt.Printf("%s%s %s⚠%s %s\n", ColorBold, timestamp, ColorYellow, ColorReset, msg)
@@ -312,6 +315,7 @@ func InstallWarning(msg string) {
 
 // InstallError prints an error message
 func InstallError(msg string) {
+	msg = Mask(msg)
 	clearProgressLine()
 	timestamp := time.Now().Format("15:04:05")
 	fmt.Printf("%s%s %s✗%s %s\n", ColorBold, timestamp, ColorRed, ColorReset, msg)
@@ -320,6 +324,7 @@ func InstallError(msg string) {
 
 // InstallDebug prints a debug message (only if progress bar is not active or in debug mode)
 func InstallDebug(msg string) {
+	msg = Mask(msg)
 	if installProgress != nil && installProgress.isActive {
 		// Only show in debug mode when progress bar is active
 		if !L.Enabled(nil, -4) { // slog.LevelDebug
