@@ -146,6 +146,10 @@ const certKeyReuseWindow = 60 * time.Minute
 // the read-generate-upload sequence and end up with different keys.
 var certKeyMu sync.Mutex
 
+// certUploadTimeout bounds the kubeadm certificate upload. A test that runs a
+// stand-in for kubeadm raises it, because a busy machine can start a process late.
+var certUploadTimeout = 8 * time.Second
+
 // getCertKey uploads the cluster certificates and returns the key needed to download them.
 //
 // THE KEY IS STABLE FOR A WINDOW, and that is the fix for the control-plane join race (goal 23,
@@ -211,7 +215,7 @@ func getCertKey() string {
 		return ""
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), certUploadTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "kubeadm", "init", "phase", "upload-certs", "--upload-certs",
 		"--config="+tmp.Name(), "--skip-certificate-key-print")

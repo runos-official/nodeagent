@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	pb "github.com/runos-official/nodeagent/l2sec"
 )
@@ -46,6 +47,10 @@ exit 0
 	old := certKeyPath
 	certKeyPath = filepath.Join(dir, "cert-upload-key.txt")
 	t.Cleanup(func() { certKeyPath = old })
+
+	oldTimeout := certUploadTimeout
+	certUploadTimeout = time.Minute
+	t.Cleanup(func() { certUploadTimeout = oldTimeout })
 
 	key := getCertKey()
 	if len(key) != 64 {
