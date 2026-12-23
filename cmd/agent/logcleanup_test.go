@@ -1,0 +1,32 @@
+package agent
+
+import (
+	"errors"
+	"testing"
+	"time"
+)
+
+// Whatever the cleaning does, the agent goes on.
+func TestLogCleanupNeverStopsTheAgent(t *testing.T) {
+	for name, run := range map[string]func(string, string) (bool, error){
+		"good":  func(string, string) (bool, error) { return true, nil },
+		"error": func(string, string) (bool, error) { return false, errors.New("disk is read-only") },
+		"panic": func(string, string) (bool, error) { panic("bug") },
+	} {
+		select {
+		case <-startLogCleanup(run):
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s: the cleaning did not end", name)
+		}
+	}
+	// A slow one does not hold the caller.
+	hold := make(chan struct{})
+	ended := startLogCleanup(func(string, string) (bool, error) { <-hold; return true, nil })
+	select {
+	case <-ended:
+		t.Error("the call waited for the cleaning")
+	default:
+	}
+	close(hold)
+	<-ended
+}

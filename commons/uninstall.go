@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/runos-official/nodeagent/roslog"
+	"github.com/runos-official/nodeagent/uc/logcleanup"
 )
 
 // aptGet is apt-get with a bounded dpkg-lock wait (DPkg::Lock::Timeout) so a
@@ -421,6 +422,7 @@ func Uninstall(full bool) error {
 	step("timeout 30 systemctl disable dnsmasq || true")
 	step("rm -rf /etc/systemd/system/dnsmasq.service.d || true")
 	step("rm -f /etc/dnsmasq.d/runos.conf || true")
+	step("rm -f " + logcleanup.DonePath + " || true")
 	// Remove netplan DNS override
 	step("rm -f /etc/netplan/99-runos-disable-dhcp-dns.yaml || true")
 	step("timeout 30 netplan apply || true")
