@@ -97,7 +97,7 @@ func HandleGetClusterJoinCommand(instruction *pb.ToNodeAgent) (*pb.FromNodeAgent
 }
 
 // GetClusterJoinCommandAsCp
-// kubeadm join <control-plane-endpoint>:6443 --token <token> --discovery-token-ca-cert-hash sha256:<hash> --control-plane --certificate-key 074ab7df6359cb2c21e6a6e10c255065b162c7332ba231eec33a7e18fbd77a10
+// kubeadm join <control-plane-endpoint>:6443 --token <token> --discovery-token-ca-cert-hash sha256:<hash> --control-plane --certificate-key <key>
 func getClusterJoinCommandAsCp() string {
 	join := getMinJoinCommand()
 	key := getCertKey()
@@ -108,7 +108,7 @@ func getClusterJoinCommandAsCp() string {
 }
 
 // GetClusterJoinCommandAsWorker
-// kubeadm join cp:6443 --token vpns94.v31cyd1flfmgi7le --discovery-token-ca-cert-hash sha256:41e2312c18834ff4393a0f31dda148c84aa36ba508479bcae262bc621e14629f
+// kubeadm join cp:6443 --token <token> --discovery-token-ca-cert-hash sha256:<hash>
 func getClusterJoinCommandAsWorker() string {
 	return getMinJoinCommand()
 }
