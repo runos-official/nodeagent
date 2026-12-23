@@ -20,6 +20,11 @@ has()   { if grep -qF -- "$3" "$2"; then ok "$1"; else bad "$1: '$3' not found i
 lacks() { if grep -qF -- "$3" "$2"; then bad "$1: '$3' found in: $(head -c 600 "$2")"; else ok "$1"; fi; }
 
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+# No git setting of the caller reaches the fixtures: a git hook that starts this test sets GIT_DIR,
+# and then every commit and push below would go to the repository of the caller.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR \
+      GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_NAMESPACE
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 # Stubs first on PATH. Each one appends its arguments to $STUB_LOG.
 STUBS="$T/stubs"
