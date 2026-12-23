@@ -195,3 +195,49 @@ func TestGenericCauseEmptyStep(t *testing.T) {
 		t.Error("genericCause(whitespace) must not be empty")
 	}
 }
+
+// The customer's node event names the step in plain words and holds no shell
+// text (FCR 3109).
+func TestInstallFailureEventHoldsNoShellText(t *testing.T) {
+	command := "for p in kubeadm kubelet; do apt-mark showhold | grep -qx \"$p\" || { echo missing >&2; exit 1; }; done"
+	for _, tc := range []struct {
+		name, status, want string
+	}{
+		{"with a status", "INSTALLING_KUBERNETES", "The last install status was \"installing kubernetes\"."},
+		{"before the first status", "", "An installation command failed. "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, cause, remedy := classifyInstallFailure(tc.status, "missing")
+			if code != codeGeneric || remedy == "" {
+				t.Errorf("code = %q, remedy = %q", code, remedy)
+			}
+			if !strings.Contains(cause, tc.want) || !strings.Contains(cause, "full log on the node") {
+				t.Errorf("cause = %q, want it to contain %q", cause, tc.want)
+			}
+			for _, shell := range []string{command, "apt-mark", "grep", "$p"} {
+				if strings.Contains(cause, shell) {
+					t.Errorf("cause holds shell text %q: %q", shell, cause)
+				}
+			}
+		})
+	}
+}
+
+// The output is what dpkg and apt print while another process holds
+// /var/lib/dpkg/lock (measured on Debian 12, apt 2.6.2; FCR 3110).
+func TestClassifyAHeldDpkgDatabaseLock(t *testing.T) {
+	for _, output := range []string{
+		"dpkg: error: dpkg database lock was locked by another process with pid 4242\n" +
+			"Note: removing the lock file is always wrong, can damage the locked area\n" +
+			"E: Sub-process dpkg --set-selections returned an error code (2)\n" +
+			"E: Executing dpkg failed. Are you root?",
+		"dpkg: error: dpkg status database is locked by another process",
+	} {
+		if code, _, _ := classifyInstallFailure("", output); code != codeAptLock {
+			t.Errorf("code = %q, want %q for %q", code, codeAptLock, output)
+		}
+	}
+	if code, _, _ := classifyInstallFailure("", "E: Are you root?"); code != codePermission {
+		t.Errorf("code = %q, want %q", code, codePermission)
+	}
+}

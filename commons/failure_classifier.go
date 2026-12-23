@@ -54,6 +54,11 @@ func classifyCommandFailure(step, command, output string) (code string, cause st
 		"unable to acquire the dpkg",
 		"unable to lock the administration directory",
 		"unable to lock directory",
+		// dpkg names the lock that another process holds, for example the
+		// database lock. apt then adds "Are you root?", so this must match
+		// before the permission case.
+		"was locked by another process",
+		"is locked by another process",
 	):
 		return codeAptLock,
 			"Another package manager (apt, dpkg, or unattended-upgrades) is holding the system package lock, so the install could not proceed.",
@@ -164,4 +169,18 @@ func genericCause(step string) string {
 		return "An installation command failed. See the full log on the node for details."
 	}
 	return "An installation command failed: " + step + ". See the full log on the node for details."
+}
+
+// classifyInstallFailure classifies the output of a failed command of the
+// install list for the node event that the customer reads. The commands are
+// long shell texts, so the event names the last install status instead of the
+// command; the command itself stays in /var/log/runos.log.
+func classifyInstallFailure(lastStatus, output string) (code string, cause string, remedy string) {
+	code, cause, remedy = classifyCommandFailure("", "", output)
+	status := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(lastStatus), "_", " "))
+	if code == codeGeneric && status != "" {
+		cause = "An installation command failed. The last install status was \"" + status +
+			"\". See the full log on the node for details."
+	}
+	return code, cause, remedy
 }

@@ -166,10 +166,15 @@ func ProcessInstallCommandsStatusAware(commandList *l2sec.InstallCommandList) er
 	// Start the installation progress bar
 	roslog.StartInstallProgress()
 
+	// The last STATUS_UPDATE of the list, so a failure event can say how far
+	// the install came.
+	lastStatus := ""
+
 	for _, cmd := range commandList.Commands {
 		// Handle STATUS_UPDATE: echo commands
 		if strings.HasPrefix(cmd.Command, "echo STATUS_UPDATE:") {
 			statusMsg := strings.TrimPrefix(cmd.Command, "echo STATUS_UPDATE:")
+			lastStatus = statusMsg
 
 			// Update the progress bar status
 			roslog.UpdateInstallStatus(statusMsg)
@@ -253,7 +258,7 @@ func ProcessInstallCommandsStatusAware(commandList *l2sec.InstallCommandList) er
 			// remedy for the console node page (rendered verbatim in the Events
 			// table). code/cause/remedy are also sent as structured nodelog
 			// fields; the SupportLine stays in the human-readable message.
-			code, cause, remedy := classifyCommandFailure(redactedCmd, redactedCmd, res)
+			code, cause, remedy := classifyInstallFailure(lastStatus, res)
 			userMessage := fmt.Sprintf("%s\n\nTry: %s\n\n%s", cause, remedy, roslog.SupportLine)
 
 			if cmd.IgnoreFailure {
