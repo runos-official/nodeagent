@@ -204,7 +204,6 @@ func preflightChecks() []check {
 		{name: "swap-persistence", fn: checkSwapPersistence, sev: sevBlock},
 		{name: "ports-free", fn: checkPortsFree, sev: sevBlock},
 		{name: "reboot-required", fn: checkRebootRequired, sev: sevBlock},
-		{name: "package-locks", fn: checkPackageManagerLocks, sev: sevBlock},
 		{name: "kernel-modules", fn: checkKernelModulesRealLoad, sev: sevBlock}, // supersedes dry-run checkKernelModules
 		{name: "cgroup-v2", fn: checkCgroupV2WithControllers, sev: sevBlock},
 		{name: "sysctls-writable", fn: checkRequiredSysctlsWritable, sev: sevBlock},
@@ -229,6 +228,10 @@ func preflightChecks() []check {
 		{name: "entropy", fn: checkEntropyAvailable, sev: sevWarn},
 		{name: "etcd-fsync", fn: checkEtcdDiskFsyncLatency, sev: sevWarn},
 		{name: "resource-limits", fn: checkResourceLimits, sev: sevWarn},
+
+		// ---- local, blocking, last ----
+		// It can wait for minutes, so every other local finding is known by then.
+		{name: "package-locks", fn: checkPackageManagerLocks, sev: sevBlock},
 
 		// ---- network, blocking ----
 		{name: "dns-resolution", fn: checkDNSResolution, sev: sevBlock, net: true},

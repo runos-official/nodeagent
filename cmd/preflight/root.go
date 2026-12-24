@@ -268,10 +268,12 @@ func checkPackageManagerLocks() error {
 			return err
 		}
 		if waited >= commons.PackageLockCeiling {
-			return fmt.Errorf("%s, also after a wait of %s\n\nWait until the package operation ends, then re-run. Do not remove a lock file", busy, waited)
+			return fmt.Errorf("%s, also after a wait of %s\n\nWait until the package operation ends, then re-run. Do not remove a lock file. If the registration token has expired by then, make a new join command", busy, waited)
 		}
 		if waited%commons.PackageLockProgressInterval == 0 {
-			roslog.I("waiting for a package operation to end", "found", busy, "waited", waited.String(), "limit", commons.PackageLockCeiling.String())
+			// On the terminal too: a person stops an installer that is silent for minutes.
+			roslog.InstallInfo(fmt.Sprintf("Waiting for a package operation to end (%s of at most %s): %s", waited, commons.PackageLockCeiling, busy))
+			roslog.I("waiting for a package operation to end", "found", busy, "waited", waited.String())
 		}
 		packageLockSleep(commons.PackageLockPollInterval)
 	}

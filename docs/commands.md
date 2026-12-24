@@ -315,7 +315,7 @@ Preflight check failed: insufficient RAM: found 2.0 GB, need at least 4 GB
    ```
    package manager is currently running: apt-get(1234), also after a wait of 10m0s
 
-   Wait until the package operation ends, then re-run. Do not remove a lock file
+   Wait until the package operation ends, then re-run. Do not remove a lock file. If the registration token has expired by then, make a new join command
    ```
 
 3. **Insufficient resources:**

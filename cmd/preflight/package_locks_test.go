@@ -89,6 +89,25 @@ func TestHelperHoldsALockForThePreflight(t *testing.T) {
 	_, _ = io.Copy(io.Discard, os.Stdin)
 }
 
+// stdoutOf returns what fn prints on the terminal.
+func stdoutOf(t *testing.T, fn func()) string {
+	t.Helper()
+	file, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	old := os.Stdout
+	os.Stdout = file
+	defer func() { os.Stdout = old }()
+	fn()
+	shown, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(shown)
+}
+
 func TestPackageLocksPassOnAQuietNode(t *testing.T) {
 	_, waits := packageManagerHost(t, noProcess)
 	if err := checkPackageManagerLocks(); err != nil {
@@ -103,12 +122,18 @@ func TestPackageLocksPassOnAQuietNode(t *testing.T) {
 func TestPackageLocksSeeTheLockOfApt(t *testing.T) {
 	locks, waits := packageManagerHost(t, noProcess)
 	holdLock(t, locks[2])
-	err := checkPackageManagerLocks()
+	var err error
+	shown := stdoutOf(t, func() { err = checkPackageManagerLocks() })
 	if err == nil {
 		t.Fatal("the check passed while another process holds a package lock")
 	}
-	if !strings.Contains(err.Error(), locks[2]) {
-		t.Errorf("the refusal does not name the lock file:\n%s", err)
+	for _, want := range []string{locks[2], "make a new join command"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal lacks %q:\n%s", want, err)
+		}
+	}
+	if n := strings.Count(shown, "Waiting for a package operation to end"); n != int(commons.PackageLockCeiling/commons.PackageLockProgressInterval) {
+		t.Errorf("the terminal shows the wait %d times:\n%s", n, shown)
 	}
 	var waited time.Duration
 	for _, d := range *waits {
@@ -168,5 +193,18 @@ func TestPackageLocksLookForUnattendedUpgrades(t *testing.T) {
 		if !strings.Contains(have, path+"\n") {
 			t.Errorf("the check does not look at %s", path)
 		}
+	}
+}
+
+// The check can wait for minutes, so it comes after every other check that needs no network.
+func TestPackageLocksAreTheLastLocalCheck(t *testing.T) {
+	last := ""
+	for _, c := range preflightChecks() {
+		if !c.fatal && !c.net {
+			last = c.name
+		}
+	}
+	if last != "package-locks" {
+		t.Errorf("the last local check is %q, want package-locks", last)
 	}
 }
