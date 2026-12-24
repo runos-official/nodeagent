@@ -2,6 +2,7 @@ package preflight
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -9,7 +10,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/runos-official/nodeagent/commons"
@@ -250,61 +250,70 @@ func checkRebootRequired() error {
 	return nil
 }
 
-// checkPackageManagerLocks checks if apt/dpkg processes are running
+// packageLockFiles are the locks that show a running package job. unattended-upgrade holds the last one
+// for its whole run, also between two calls of dpkg. Its name in the process list does not help: the
+// service that waits for a shutdown has the same one and runs always.
+var packageLockFiles = append(append([]string{}, commons.PackageLockPaths...), "/var/run/unattended-upgrades.lock")
+
+// packageLockSleep is a variable so that a test does not wait.
+var packageLockSleep = time.Sleep
+
+// checkPackageManagerLocks waits for a running package job, and refuses when it still runs after
+// commons.PackageLockCeiling. A new machine often updates itself just after its first start, so a
+// refusal at once would stop an install that nobody watches.
 func checkPackageManagerLocks() error {
-	// Check for running apt-get, apt, or dpkg processes by exact process name
-	// Using -x for exact match avoids false positives like "dnsmasq"
-	processNames := []string{"apt-get", "apt", "dpkg"}
-	var runningPids []string
-
-	for _, proc := range processNames {
-		cmd := exec.Command("pgrep", "-x", proc)
-		output, err := cmd.Output()
-		if err == nil && len(output) > 0 {
-			pids := strings.TrimSpace(string(output))
-			runningPids = append(runningPids, fmt.Sprintf("%s(%s)", proc, pids))
+	for waited := time.Duration(0); ; waited += commons.PackageLockPollInterval {
+		busy, err := packageManagerBusy()
+		if err != nil || busy == "" {
+			return err
 		}
-	}
-
-	if len(runningPids) > 0 {
-		return fmt.Errorf("package manager is currently running: %s\n\nPlease wait for package operations to complete or kill these processes", strings.Join(runningPids, ", "))
-	}
-
-	// Check for dpkg lock files using flock test
-	lockFiles := []string{
-		"/var/lib/dpkg/lock",
-		"/var/lib/dpkg/lock-frontend",
-		"/var/lib/apt/lists/lock",
-	}
-
-	for _, lockFile := range lockFiles {
-		if isFileLocked(lockFile) {
-			return fmt.Errorf("package manager lock file is held: %s\n\nPlease wait for package operations to complete or remove stale locks", lockFile)
+		if waited >= commons.PackageLockCeiling {
+			return fmt.Errorf("%s, also after a wait of %s\n\nWait until the package operation ends, then re-run. Do not remove a lock file", busy, waited)
 		}
+		if waited%commons.PackageLockProgressInterval == 0 {
+			roslog.I("waiting for a package operation to end", "found", busy, "waited", waited.String(), "limit", commons.PackageLockCeiling.String())
+		}
+		packageLockSleep(commons.PackageLockPollInterval)
 	}
-
-	return nil
 }
 
-// isFileLocked checks if a file is locked by another process using flock
-func isFileLocked(lockPath string) bool {
-	file, err := os.Open(lockPath)
-	if err != nil {
-		// File doesn't exist or can't be opened - not locked
-		return false
+// packageManagerBusy says which package job runs, or "" when none does. An error means that it cannot tell.
+func packageManagerBusy() (string, error) {
+	// Using -x for exact match avoids false positives like "dnsmasq"
+	var running []string
+	for _, proc := range []string{"apt-get", "apt", "dpkg"} {
+		output, err := exec.Command("pgrep", "-x", proc).Output()
+		var exit *exec.ExitError
+		switch {
+		case err == nil:
+			running = append(running, fmt.Sprintf("%s(%s)", proc, strings.Join(strings.Fields(string(output)), " ")))
+		case errors.As(err, &exit) && exit.ExitCode() == 1:
+			// pgrep ran and no process matches.
+		default:
+			detail := ""
+			if exit != nil {
+				detail = ": " + strings.TrimSpace(string(exit.Stderr))
+			}
+			return "", fmt.Errorf("cannot tell whether a package manager is running: pgrep failed: %w%s\n\nRun 'pgrep -x dpkg' to see the cause, then re-run", err, detail)
+		}
 	}
-	defer file.Close()
-
-	// Try to acquire an exclusive lock without blocking
-	err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-	if err != nil {
-		// Could not acquire lock - file is locked by another process
-		return true
+	if len(running) > 0 {
+		return "package manager is currently running: " + strings.Join(running, ", "), nil
 	}
 
-	// Release the lock we just acquired
-	syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
-	return false
+	for _, path := range packageLockFiles {
+		held, err := commons.FcntlLockHeld(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("cannot tell whether a package manager is running: %s: %w", path, err)
+		}
+		if held {
+			return "package manager lock file is held: " + path, nil
+		}
+	}
+	return "", nil
 }
 
 // checkCPUCount ensures at least 2 CPUs are available

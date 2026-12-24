@@ -282,8 +282,7 @@ Performs comprehensive pre-flight checks to ensure the system meets all requirem
   - Operating system: Ubuntu 24.04
 - **System State:**
   - No pending system reboot required
-  - No running package manager processes (apt, dpkg)
-  - No package manager lock files held
+  - No running package manager (apt, dpkg, unattended-upgrades) and no package manager lock held. The check waits up to 10 minutes for a running package job to end
 
 **Usage:**
 ```bash
@@ -314,9 +313,9 @@ Preflight check failed: insufficient RAM: found 2.0 GB, need at least 4 GB
 
 2. **Package manager running:**
    ```
-   package manager is currently running (PIDs: 1234)
+   package manager is currently running: apt-get(1234), also after a wait of 10m0s
 
-   Please wait for package operations to complete or kill these processes
+   Wait until the package operation ends, then re-run. Do not remove a lock file
    ```
 
 3. **Insufficient resources:**
