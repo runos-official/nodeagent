@@ -2,10 +2,12 @@ package agentstream
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/runos-official/nodeagent/commons"
 )
@@ -58,24 +60,93 @@ func TestUpgradeRefusesAControlPlaneWithoutItsAPIServerManifest(t *testing.T) {
 				}
 			}
 			file := filepath.Join(kubernetes, evidence)
-			backup := filepath.Join(kubernetes, "tmp", "kubeadm-backup-manifests-2026-12-01-10-00-00")
-			for _, dir := range []string{filepath.Dir(file), backup} {
-				if err := os.MkdirAll(dir, 0o755); err != nil {
-					t.Fatal(err)
-				}
+			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+				t.Fatal(err)
 			}
+			backup := kubeadmBackup(t, rec, 1, "1.35.4")
 			if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			seedSnapshot(t, rec, seededFacts("1.35.9", true, false), "snapshot of the first attempt")
 
 			got := runUpgrade(t, validUpgradeRequest())
-			requireRefusedUnchanged(t, rec, got, "snapshot", file, upgradeAPIServerManifest, backup)
+			requireRefusedUnchanged(t, rec, got, "snapshot", file, upgradeAPIServerManifest, backup,
+				"return the node to the previous version")
 			if kept := string(readFile(t, rec.snapshotFile())); kept != "snapshot of the first attempt" {
 				t.Errorf("the snapshot changed to %q", kept)
 			}
 		})
 	}
+}
+
+// kubeadmBackup makes the backup folder of day with an API server manifest of
+// version, or without one when version is empty, and returns the manifest path.
+func kubeadmBackup(t *testing.T, rec *upgradeRecorder, day int, version string) string {
+	t.Helper()
+	dir := filepath.Join(rec.root, "etc/kubernetes/tmp", fmt.Sprintf("kubeadm-backup-manifests-2026-12-%02d-10-00-00", day))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "kube-apiserver.yaml")
+	if version != "" {
+		text := "spec:\n  containers:\n  - name: kube-apiserver\n    image: registry.k8s.io/kube-apiserver:v" + version + "\n"
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Date(2026, 12, day, 10, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(dir, at, at); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// kubeadm keeps a backup folder after a finished upgrade too, and a folder can
+// lack the manifest. The repair names only the manifest of the version that the
+// kubelet of the node has (1.35.4 in the recorder).
+func TestUpgradeNamesOnlyAManifestBackupOfTheKubeletVersion(t *testing.T) {
+	for name, tc := range map[string]struct {
+		versions []string // the folders, the oldest first
+		want     int      // the index of the folder to name, or -1
+	}{
+		"the newest folder has no such file":  {[]string{"1.35.4", ""}, 0},
+		"the newest folder has an older one":  {[]string{"1.35.4", "1.34.9"}, 0},
+		"the newest of two that fit":          {[]string{"1.35.4", "1.35.4"}, 1},
+		"only a finished upgrade left one":    {[]string{"1.34.9"}, -1},
+		"a longer version is another version": {[]string{"1.35.40"}, -1},
+		"no folder":                           {nil, -1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := &upgradeRecorder{target: "1.35.9"}
+			rec.install(t)
+			if err := os.Remove(upgradeAPIServerManifest); err != nil {
+				t.Fatal(err)
+			}
+			var paths []string
+			for i, version := range tc.versions {
+				paths = append(paths, kubeadmBackup(t, rec, i+1, version))
+			}
+			got := runUpgrade(t, validUpgradeRequest())
+			requireRefusedUnchanged(t, rec, got, "snapshot", "the kubelet version of this node (1.35.4)")
+			for i, path := range paths {
+				if named := strings.Contains(got.Message, filepath.Dir(path)); named != (i == tc.want) {
+					t.Errorf("folder %d named = %t, want %t: %s", i, named, i == tc.want, got.Message)
+				}
+			}
+			if tc.want < 0 && !strings.Contains(got.Message, "Restore a manifest whose kube-apiserver image has") {
+				t.Errorf("the message does not say which manifest to restore: %s", got.Message)
+			}
+		})
+	}
+}
+
+// RunOS says that this is the first control plane, and no file agrees: without a
+// snapshot, "kubeadm upgrade apply" must not run.
+func TestUpgradeRefusesAFirstControlPlaneWithoutItsFiles(t *testing.T) {
+	rec := &upgradeRecorder{target: "1.35.9", worker: true}
+	rec.install(t)
+	got := runUpgrade(t, validUpgradeRequest())
+	requireRefusedUnchanged(t, rec, got, "snapshot", "the first control plane", upgradeAPIServerManifest)
 }
 
 // A file that a worker also has says nothing about its role.
@@ -105,7 +176,17 @@ func TestUpgradeRefusesWhenThePackageDatabaseCannotBeRead(t *testing.T) {
 	rec.install(t)
 	injectOn(rec, "argv: dpkg-query", "dpkg-query: error: parsing file '/var/lib/dpkg/updates/0001'", errors.New("exit status 2"), -1)
 	got := runUpgrade(t, validUpgradeRequest())
-	requireRefusedUnchanged(t, rec, got, "preflight", "parsing file", "dpkg --audit")
+	requireRefusedUnchanged(t, rec, got, "preflight", "parsing file", "/var/lib/dpkg/status-old")
+}
+
+// A package run beside the upgrade can make one read fail.
+func TestUpgradeReadsThePackageDatabaseASecondTime(t *testing.T) {
+	rec := &upgradeRecorder{target: "1.35.9"}
+	rec.install(t)
+	injectOn(rec, "argv: dpkg-query", "dpkg-query: error", errors.New("exit status 2"), 1)
+	if got := runUpgrade(t, validUpgradeRequest()); !got.Success {
+		t.Fatalf("result = %+v, want a success after the second read", got)
+	}
 }
 
 // FCR 3039: the database becomes unreadable after the packages were released.

@@ -596,7 +596,9 @@ func TestUpgradeOutcomeOmitsAnUnreadableEtcdImage(t *testing.T) {
 			rec := &upgradeRecorder{target: "1.35.9", worker: tc.worker}
 			rec.install(t)
 			tc.setup(t)
-			if got := runUpgrade(t, validUpgradeRequest()); !got.Success {
+			req := validUpgradeRequest()
+			req.IsFirstCp = !tc.worker
+			if got := runUpgrade(t, req); !got.Success {
 				t.Fatalf("result = %+v", got)
 			}
 			got := readRecord(t, rec.outcomeFile())

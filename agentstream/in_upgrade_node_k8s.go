@@ -177,17 +177,27 @@ func upgradeNodeK8s(instruction *pb.ToNodeAgent, progress *ProgressTagger, deliv
 	// The package steps release and restore holds, and the retry rule reads the
 	// installed kubeadm. All of that needs a package database that dpkg can read
 	// (FCR 3039). The package dpkg is on every node, so any failure is a fault.
-	if out, err := upgradeRunArgv("dpkg-query", "-W", "-f=${db:Status-Status}", "dpkg"); err != nil {
+	// A package run beside this one can take a file away under the read, so one
+	// failure is read again.
+	readDatabase := func() (string, error) {
+		return upgradeRunArgv("dpkg-query", "-W", "-f=${db:Status-Status}", "dpkg")
+	}
+	out, err := readDatabase()
+	if err != nil {
+		upgradeSleep(3 * time.Second)
+		out, err = readDatabase()
+	}
+	if err != nil {
 		return run.fail("the package database of this node cannot be read: %v (%s). The upgrade stops before any change. "+
-			"Repair the database on the node: 'dpkg --audit' names the fault, and 'dpkg --configure -a' finishes an "+
-			"interrupted package run. Then start the upgrade again", err, tailOutput(out, 500)), nil
+			"The text above names the file that dpkg cannot read. Repair or restore that file on the node: dpkg keeps an "+
+			"older copy of its status in /var/lib/dpkg/status-old and in /var/backups. Then start the upgrade again", err, tailOutput(out, 500)), nil
 	}
 
 	// The snapshot section (contract K7, ruling R17): on a control plane, keep
 	// or take a verified etcd snapshot before the first change. Nothing below
 	// runs when it fails.
 	run.at(upgradeStepSnapshot)
-	if err := run.snapshotSection(req.TargetKubernetesVersion); err != nil {
+	if err := run.snapshotSection(req.TargetKubernetesVersion, req.IsFirstCp); err != nil {
 		return run.fail("%v", err), nil
 	}
 
@@ -534,7 +544,7 @@ func (r *upgradeRun) reply(resp upgradeNodeK8sResponse) *pb.FromNodeAgent {
 	}
 	resp.PreUpgradeSnapshot = r.snapshot
 	if upgradeStepIndex(r.step) >= upgradeStepIndex(upgradeStepKubeadmUpgrade) {
-		resp.KubeadmBackupDir = newestKubeadmBackupDir(upgradeKubeadmTmpDir, r.start)
+		resp.KubeadmBackupDir = newestKubeadmBackupDir(upgradeKubeadmTmpDir, r.start, nil)
 	}
 	k7, _ := json.Marshal(struct {
 		Success            bool                `json:"success"`

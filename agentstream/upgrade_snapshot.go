@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -278,11 +279,14 @@ func writePreUpgradeFacts(path string, f preUpgradeFacts) error {
 
 // isControlPlaneNode reports the local role from the API server manifest. A
 // manifest that cannot be read, or that is absent while other files of a
-// control plane are there, is an error and not a worker (FCR 3051): kubeadm
-// moves the old manifest away before it puts the new one in place, so an
-// upgrade that was cut off there leaves the node without it.
-func isControlPlaneNode() (bool, error) {
+// control plane are there or the caller names this node as the first control
+// plane, is an error and not a worker (FCR 3051): kubeadm moves the old
+// manifest away before it puts the new one in place, so an upgrade that was cut
+// off there leaves the node without it. kubelet is the kubelet version of the
+// node, for the repair text.
+func isControlPlaneNode(kubelet string, isFirstCp bool) (bool, error) {
 	manifests := filepath.Dir(upgradeAPIServerManifest)
+	evidence := ""
 	for _, path := range []string{
 		upgradeAPIServerManifest,
 		// kubeadm writes these on a control plane only.
@@ -292,34 +296,63 @@ func isControlPlaneNode() (bool, error) {
 		filepath.Join(filepath.Dir(manifests), "pki", "apiserver.key"),
 	} {
 		_, err := os.Stat(path)
-		switch {
-		case errors.Is(err, os.ErrNotExist):
+		if errors.Is(err, os.ErrNotExist) {
 			continue
-		case err != nil:
+		}
+		if err != nil {
 			return false, fmt.Errorf("cannot tell whether this node is a control plane: %v. The upgrade stops before any change, "+
 				"because a control plane needs an etcd snapshot first. Make the file readable for root on the node, "+
 				"then start the upgrade again", err)
-		case path == upgradeAPIServerManifest:
+		}
+		if path == upgradeAPIServerManifest {
 			return true, nil
 		}
-		backup := newestKubeadmBackupDir(upgradeKubeadmTmpDir, time.Time{})
-		if backup == "" {
-			backup = "a folder " + kubeadmManifestBackupPrefix + "* in " + upgradeKubeadmTmpDir
-		}
-		return false, fmt.Errorf("this node is a control plane (%s exists), but its API server manifest %s does not exist. "+
-			"An earlier Kubernetes upgrade may have been cut off while it replaced the manifest. The upgrade stops before any "+
-			"change. Put the manifest back on the node: kubeadm keeps the one it replaced in %s. When the API server of the "+
-			"node runs, start the upgrade again", path, upgradeAPIServerManifest, backup)
+		evidence = path + " exists"
+		break
 	}
-	return false, nil
+	if evidence == "" {
+		if !isFirstCp {
+			return false, nil
+		}
+		evidence = "RunOS upgrades it as the first control plane"
+	}
+	return false, fmt.Errorf("this node is a control plane (%s), but its API server manifest %s does not exist. "+
+		"An earlier Kubernetes upgrade may have been cut off while it replaced the manifest. The upgrade stops before any "+
+		"change. %s When the API server of the node runs, start the upgrade again. Or return the node to the previous "+
+		"version, when RunOS offers it", evidence, upgradeAPIServerManifest, manifestRepair(kubelet))
+}
+
+// apiServerImageVersion finds the version of the API server image in a manifest.
+var apiServerImageVersion = regexp.MustCompile(`(?m)^\s*image:\s*["']?\S*/kube-apiserver:v([^\s"'@]+)`)
+
+// manifestRepair says which API server manifest to put back. kubeadm keeps the
+// backup folder after a finished upgrade too, and a folder need not hold this
+// manifest. So it names a folder only when the manifest in it has the kubelet
+// version of the node: an upgrade that was cut off in the kubeadm step has not
+// moved the kubelet yet. An older manifest would start an older API server.
+func manifestRepair(kubelet string) string {
+	want := "the kubelet version of this node"
+	if kubelet != "" {
+		want += " (" + kubelet + ")"
+	}
+	name := filepath.Base(upgradeAPIServerManifest)
+	backup := newestKubeadmBackupDir(upgradeKubeadmTmpDir, time.Time{}, func(dir string) bool {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		found := apiServerImageVersion.FindSubmatch(data)
+		return err == nil && kubelet != "" && found != nil && string(found[1]) == kubelet
+	})
+	if backup == "" {
+		return "Restore a manifest whose kube-apiserver image has " + want + "."
+	}
+	return fmt.Sprintf("Put the manifest back on the node: %s has %s.", filepath.Join(backup, name), want)
 }
 
 // snapshotSection runs the snapshot step of plan section 3.2. A worker skips
 // it. On a control plane it keeps or replaces the snapshot, and on success
 // sets run.snapshot and run.facts. Any error ends the upgrade at snapshot with
 // nothing changed.
-func (r *upgradeRun) snapshotSection(target string) error {
-	if isCp, err := isControlPlaneNode(); err != nil || !isCp {
+func (r *upgradeRun) snapshotSection(target string, isFirstCp bool) error {
+	if isCp, err := isControlPlaneNode(r.previous, isFirstCp); err != nil || !isCp {
 		return err
 	}
 	dbPath := filepath.Join(upgradeSnapshotDir, preUpgradeSnapshotName)
@@ -493,9 +526,10 @@ func (r *upgradeRun) markFacts(change func(*preUpgradeFacts)) error {
 }
 
 // newestKubeadmBackupDir returns the newest kubeadm manifest backup folder in
-// root that was modified at or after since, or "" when there is none. The time
-// rule keeps a folder of an earlier upgrade out of this run's reply.
-func newestKubeadmBackupDir(root string, since time.Time) string {
+// root that was modified at or after since and that accept takes (nil takes
+// all), or "" when there is none. The time rule keeps a folder of an earlier
+// upgrade out of this run's reply.
+func newestKubeadmBackupDir(root string, since time.Time, accept func(dir string) bool) string {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return ""
@@ -507,7 +541,7 @@ func newestKubeadmBackupDir(root string, since time.Time) string {
 			continue
 		}
 		info, err := e.Info()
-		if err != nil || info.ModTime().Before(since) {
+		if err != nil || info.ModTime().Before(since) || (accept != nil && !accept(filepath.Join(root, e.Name()))) {
 			continue
 		}
 		if best == "" || info.ModTime().After(bestAt) || (info.ModTime().Equal(bestAt) && e.Name() > filepath.Base(best)) {
