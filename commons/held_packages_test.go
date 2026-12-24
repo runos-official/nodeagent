@@ -2,6 +2,7 @@ package commons
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -371,5 +372,42 @@ func TestAptMarkPresentCommandHoldSucceedsWithReadBack(t *testing.T) {
 	}
 	if got := readLog(t, heldFile); got != "kubelet\nkubeadm\nkubectl\n" {
 		t.Errorf("selections = %q, want all three held", got)
+	}
+}
+
+// FCR 3039: dpkg-query exits 1 for a package it does not have, and 2 when it
+// cannot read its database. The second is a failure of the hold and of the
+// unhold, at the change and at the read-back, and it keeps the text of dpkg.
+func TestAptMarkPresentCommandFailsWhenThePackageStateCannotBeRead(t *testing.T) {
+	for _, tc := range []struct {
+		name, action string
+		goodReads    int
+	}{
+		{"hold", "hold", 0},
+		{"hold, second package", "hold", 1},
+		{"hold, read-back", "hold", len(KubernetesHeldPackages)},
+		{"unhold", "unhold", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, _, heldFile := fakeDpkgStates(t, nil, nil, nil)
+			dir := filepath.Dir(heldFile)
+			script := fmt.Sprintf("#!/bin/sh\necho x >> %[1]s/reads\nif [ $(wc -l < %[1]s/reads) -gt %[2]d ]; then\n"+
+				"  echo \"dpkg-query: error: parsing file '/var/lib/dpkg/updates/0001'\" >&2; exit 2\nfi\nprintf installed\n", dir, tc.goodReads)
+			if err := os.WriteFile(filepath.Join(dir, "dpkg-query"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("/bin/sh", "-c", AptMarkPresentCommand(tc.action, KubernetesHeldPackages))
+			cmd.Env = append(os.Environ(), "PATH="+path)
+			out, err := cmd.CombinedOutput()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+				t.Errorf("err = %v, want exit 1 (100 reads as a lock refusal)", err)
+			}
+			for _, want := range []string{"parsing file", "dpkg-query cannot read the state of"} {
+				if !strings.Contains(string(out), want) {
+					t.Errorf("output %q lacks %q", out, want)
+				}
+			}
+		})
 	}
 }

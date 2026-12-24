@@ -250,6 +250,7 @@ func TestUpgradeNodeK8sRunsTheExpectedCommandsForAValidRequest(t *testing.T) {
 	want := []string{
 		"sh: kubelet --version",
 		"argv: curl [-sS] [-o] [/dev/null] [https://pkgs.k8s.io]",
+		"argv: dpkg-query [-W] [-f=${db:Status-Status}] [dpkg]",
 		"argv: etcdctl " + etcdTLS + " [--command-timeout=30s] [--write-out=json] [endpoint] [status]",
 		"argv: etcdctl " + etcdTLS + " [--command-timeout=5m0s] [snapshot] [save] [" + rec.snapshotFile() + ".new]",
 		"argv: etcdctl [--write-out=json] [snapshot] [status] [" + rec.snapshotFile() + ".new]",

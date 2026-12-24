@@ -131,6 +131,10 @@ func namesWhere(keep func(RunosPackage) bool) []string {
 // configuration, is skipped: apt-mark hold on it would leave a stale
 // selection, and unhold on an unknown name fails.
 //
+// dpkg-query exits 1 for a name it does not have. Any other failure means that
+// the package state cannot be read, which is no evidence of an absent package:
+// the command then prints the text of dpkg-query and exits 1 (FCR 3039).
+//
 // The command stops at the first apt-mark failure and exits with apt-mark's own
 // code: apt exits 100 on a lock refusal, and the package lock wait reads exit
 // 100 under a held lock as a lock wait, also when the refusal text is
@@ -141,7 +145,11 @@ func namesWhere(keep func(RunosPackage) bool) []string {
 // "<pkg> is not held after apt-mark hold" and exit 1.
 func AptMarkPresentCommand(action string, pkgs []string) string {
 	list := strings.Join(pkgs, " ")
-	skipAbsent := `s=$(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null); ` +
+	// The second call is only for its text: the first one keeps warnings out of
+	// the status.
+	skipAbsent := `s=$(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null); rc=$?; ` +
+		`[ "$rc" -le 1 ] || { dpkg-query -W "$p" >/dev/null; ` +
+		`echo "dpkg-query cannot read the state of $p (exit $rc)" >&2; exit 1; }; ` +
 		`case "$s" in ""|not-installed|config-files) continue;; esac; `
 	cmd := "for p in " + list + "; do " + skipAbsent + "apt-mark " + action + ` "$p" || exit; done`
 	if action == "hold" {

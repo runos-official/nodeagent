@@ -161,7 +161,7 @@ func TestUpgradeSnapshotFailureStopsWithNothingChanged(t *testing.T) {
 			if err := os.Remove(filepath.Join(rec.root, "etc/kubernetes/manifests/etcd.yaml")); err != nil {
 				t.Fatal(err)
 			}
-		}, "https://pkgs.k8s.io]"},
+		}, "[dpkg]"},
 		{"facts write fails", func(rec *upgradeRecorder) {
 			injectOn(rec, "facts: reached=false", "", errors.New("disk full"), -1)
 		}, "facts: reached=false"},
@@ -740,7 +740,7 @@ func TestUpgradeKeptSnapshotThatFailsItsCheckStops(t *testing.T) {
 		{"facts without a hash", `{"takenAt":"2026-11-30T07:00:00Z","targetVersion":"1.35.9","reachedKubeadmUpgrade":true}`,
 			func(*upgradeRecorder) {}},
 		{"kubeadm version unreadable", "", func(rec *upgradeRecorder) {
-			injectOn(rec, "argv: dpkg-query", "dpkg-query: no packages found matching kubeadm", errFakeEtcd, -1)
+			injectOn(rec, "argv: dpkg-query [-W] [-f=${Version}] [kubeadm]", "dpkg-query: no packages found matching kubeadm", errFakeEtcd, -1)
 		}},
 	}
 	for _, tc := range cases {

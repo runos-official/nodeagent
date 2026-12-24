@@ -276,13 +276,51 @@ func writePreUpgradeFacts(path string, f preUpgradeFacts) error {
 	return upgradeWriteAtomic(path, append(data, '\n'), 0o600)
 }
 
+// isControlPlaneNode reports the local role from the API server manifest. A
+// manifest that cannot be read, or that is absent while other files of a
+// control plane are there, is an error and not a worker (FCR 3051): kubeadm
+// moves the old manifest away before it puts the new one in place, so an
+// upgrade that was cut off there leaves the node without it.
+func isControlPlaneNode() (bool, error) {
+	manifests := filepath.Dir(upgradeAPIServerManifest)
+	for _, path := range []string{
+		upgradeAPIServerManifest,
+		// kubeadm writes these on a control plane only.
+		upgradeEtcdManifest,
+		filepath.Join(manifests, "kube-controller-manager.yaml"),
+		filepath.Join(manifests, "kube-scheduler.yaml"),
+		filepath.Join(filepath.Dir(manifests), "pki", "apiserver.key"),
+	} {
+		_, err := os.Stat(path)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			continue
+		case err != nil:
+			return false, fmt.Errorf("cannot tell whether this node is a control plane: %v. The upgrade stops before any change, "+
+				"because a control plane needs an etcd snapshot first. Make the file readable for root on the node, "+
+				"then start the upgrade again", err)
+		case path == upgradeAPIServerManifest:
+			return true, nil
+		}
+		backup := newestKubeadmBackupDir(upgradeKubeadmTmpDir, time.Time{})
+		if backup == "" {
+			backup = "a folder " + kubeadmManifestBackupPrefix + "* in " + upgradeKubeadmTmpDir
+		}
+		return false, fmt.Errorf("this node is a control plane (%s exists), but its API server manifest %s does not exist. "+
+			"An earlier Kubernetes upgrade may have been cut off while it replaced the manifest. The upgrade stops before any "+
+			"change. Put the manifest back on the node: kubeadm keeps the one it replaced in %s. When the API server of the "+
+			"node runs, start the upgrade again", path, upgradeAPIServerManifest, backup)
+	}
+	return false, nil
+}
+
 // snapshotSection runs the snapshot step of plan section 3.2. A worker skips
 // it. On a control plane it keeps or replaces the snapshot, and on success
 // sets run.snapshot and run.facts. Any error ends the upgrade at snapshot with
 // nothing changed.
 func (r *upgradeRun) snapshotSection(target string) error {
-	if _, err := os.Stat(upgradeAPIServerManifest); err != nil {
-		return nil
+	if isCp, err := isControlPlaneNode(); err != nil || !isCp {
+		return err
 	}
 	dbPath := filepath.Join(upgradeSnapshotDir, preUpgradeSnapshotName)
 	factsPath := filepath.Join(upgradeSnapshotDir, preUpgradeFactsName)
