@@ -2,6 +2,9 @@ package agentstream
 
 import (
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -42,12 +45,15 @@ func TestHandleUninstallNodeAcknowledgesOnlySuccessfulScheduling(t *testing.T) {
 }
 
 func TestScheduleDetachedUninstallUsesExistingCommandContract(t *testing.T) {
+	// Without a folder for the permit file the uninstall is scheduled all the same.
 	const expectedScript = "sleep 3; /usr/local/bin/runos uninstall --yes; systemctl reboot"
+	permitDir := filepath.Join(t.TempDir(), "missing")
 
 	t.Run("systemd run", func(t *testing.T) {
 		var command string
 		var arguments []string
 		runner := uninstallCommandRunner{
+			permitDir: permitDir,
 			lookPath: func(name string) (string, error) {
 				if name != "systemd-run" {
 					t.Fatalf("unexpected lookup: %q", name)
@@ -79,7 +85,8 @@ func TestScheduleDetachedUninstallUsesExistingCommandContract(t *testing.T) {
 
 	t.Run("systemd run failure", func(t *testing.T) {
 		runner := uninstallCommandRunner{
-			lookPath: func(string) (string, error) { return "/usr/bin/systemd-run", nil },
+			permitDir: permitDir,
+			lookPath:  func(string) (string, error) { return "/usr/bin/systemd-run", nil },
 			run: func(string, ...string) ([]byte, error) {
 				return []byte("unit rejected"), errors.New("exit status 1")
 			},
@@ -95,7 +102,8 @@ func TestScheduleDetachedUninstallUsesExistingCommandContract(t *testing.T) {
 		var command string
 		var arguments []string
 		runner := uninstallCommandRunner{
-			lookPath: func(string) (string, error) { return "", errors.New("not found") },
+			permitDir: permitDir,
+			lookPath:  func(string) (string, error) { return "", errors.New("not found") },
 			run: func(string, ...string) ([]byte, error) {
 				t.Fatal("fallback used systemd-run")
 				return nil, nil
@@ -116,9 +124,10 @@ func TestScheduleDetachedUninstallUsesExistingCommandContract(t *testing.T) {
 
 	t.Run("setsid failure", func(t *testing.T) {
 		runner := uninstallCommandRunner{
-			lookPath: func(string) (string, error) { return "", errors.New("not found") },
-			run:      func(string, ...string) ([]byte, error) { return nil, nil },
-			start:    func(string, ...string) (int, error) { return 0, errors.New("fork failed") },
+			permitDir: permitDir,
+			lookPath:  func(string) (string, error) { return "", errors.New("not found") },
+			run:       func(string, ...string) ([]byte, error) { return nil, nil },
+			start:     func(string, ...string) (int, error) { return 0, errors.New("fork failed") },
 		}
 		err := scheduleDetachedUninstallWith(3, runner)
 		if err == nil || err.Error() != "setsid fallback failed: fork failed" {
@@ -191,6 +200,9 @@ func TestUninstallReplySaysPartialWhenTheUpdateDoesNotEnd(t *testing.T) {
 	if reply == nil || reply.Type != "ERROR" || reply.Tag != "tag-1" {
 		t.Fatalf("reply = %+v, want an ERROR reply with the tag of the request", reply)
 	}
+	if reply.UninstallState != "may_still_run" {
+		t.Errorf("the uninstall waits for the update, and the reply says %q", reply.UninstallState)
+	}
 	for _, want := range []string{"partial uninstall", "/var/lib/dpkg/lock-frontend", "after 60 seconds", "up to 30 minutes", "`sudo runos uninstall --yes`"} {
 		if !strings.Contains(reply.JsonB64, want) {
 			t.Errorf("the reason does not say %q: %s", want, reply.JsonB64)
@@ -211,5 +223,94 @@ func TestUninstallReplyDoesNotWaitWhenTheLockCannotBeRead(t *testing.T) {
 	})
 	if err != nil || response != NoContentResponse || !scheduled {
 		t.Errorf("got %v, %v, scheduled %v; want the acknowledgement of a scheduled uninstall", response, err, scheduled)
+	}
+}
+
+// The control plane frees the node for a new teardown on "not_started". So that value
+// must be true for good, also for a unit that systemd starts after systemd-run failed.
+func TestFailedScheduleSaysWhetherTheUninstallCanStillRun(t *testing.T) {
+	const uninstall = "/usr/local/bin/runos uninstall --yes; systemctl reboot"
+	for _, c := range []struct {
+		name         string
+		startsBefore bool // the unit starts before systemd-run fails
+		noPermit     bool
+		state        string
+		uninstalls   bool
+	}{
+		{name: "the unit starts after the failure", state: "not_started"},
+		{name: "the unit started before the failure", startsBefore: true, state: "may_still_run", uninstalls: true},
+		{name: "no permit file", noPermit: true, state: "may_still_run", uninstalls: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			mark := filepath.Join(dir, "uninstalled")
+			var script string
+			unit := func() {
+				if out, err := exec.Command("/bin/sh", "-c", script).CombinedOutput(); err != nil {
+					t.Fatalf("the script failed: %v: %s", err, out)
+				}
+			}
+			runner := uninstallCommandRunner{
+				permitDir: dir,
+				lookPath:  func(string) (string, error) { return "/usr/bin/systemd-run", nil },
+				run: func(_ string, args ...string) ([]byte, error) {
+					// Never the real commands: the test only marks that they would run.
+					script = strings.Replace(args[len(args)-1], uninstall, "touch '"+mark+"'", 1)
+					if strings.Contains(script, "runos uninstall") || strings.Contains(script, "reboot") {
+						t.Fatalf("unexpected script: %s", script)
+					}
+					if c.startsBefore {
+						unit()
+					}
+					return nil, errors.New("exit status 1")
+				},
+			}
+			if c.noPermit {
+				runner.permitDir = filepath.Join(dir, "missing")
+			}
+			response, err := handleUninstallNode(func(int) error { return scheduleDetachedUninstallWith(0, runner) }, noUpdate())
+			reply := finalizeInstructionResponse(&l2sec.ToNodeAgent{Type: UninstallNodeRequestType, Tag: "tag-1"}, response, err)
+			if reply.Type != "ERROR" || reply.UninstallState != c.state {
+				t.Errorf("reply = %+v, want an ERROR reply with the state %s", reply, c.state)
+			}
+			if !c.startsBefore {
+				unit()
+			}
+			if _, err := os.Stat(mark); (err == nil) != c.uninstalls {
+				t.Errorf("the uninstall ran: %v, want %v", err == nil, c.uninstalls)
+			}
+		})
+	}
+}
+
+// The permit file must not stop the uninstall that was scheduled.
+func TestScheduledUninstallTakesItsPermit(t *testing.T) {
+	dir := t.TempDir()
+	mark := filepath.Join(dir, "uninstalled")
+	runner := uninstallCommandRunner{
+		permitDir: dir,
+		lookPath:  func(string) (string, error) { return "/usr/bin/systemd-run", nil },
+		run: func(_ string, args ...string) ([]byte, error) {
+			script := strings.Replace(args[len(args)-1], "/usr/local/bin/runos uninstall --yes; systemctl reboot", "touch '"+mark+"'", 1)
+			if strings.Contains(script, "reboot") {
+				t.Fatalf("unexpected script: %s", script)
+			}
+			return exec.Command("/bin/sh", "-c", script).CombinedOutput()
+		},
+	}
+	if err := scheduleDetachedUninstallWith(0, runner); err != nil {
+		t.Fatal(err)
+	}
+	left, err := os.ReadDir(dir)
+	if err != nil || len(left) != 1 || left[0].Name() != "uninstalled" {
+		t.Errorf("after the uninstall the folder holds %v, %v; want only the mark of the uninstall", left, err)
+	}
+}
+
+// Every other ERROR reply carries no state, which the control plane reads as "may_still_run".
+func TestOtherErrorRepliesCarryNoUninstallState(t *testing.T) {
+	reply := finalizeInstructionResponse(&l2sec.ToNodeAgent{Type: "ANY"}, nil, errors.New("failed"))
+	if reply.UninstallState != "" {
+		t.Errorf("the reply says %q", reply.UninstallState)
 	}
 }

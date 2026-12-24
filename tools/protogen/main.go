@@ -92,6 +92,13 @@ var addedFields = []addedField{
 		Type:    descriptorpb.FieldDescriptorProto_TYPE_STRING,
 		Why:     "the control plane gates the runtime package holds on the agent version, and must read it from the request, because a node being installed may not have sent a heartbeat yet",
 	},
+	{
+		Message: "FromNodeAgent",
+		Name:    "uninstallState",
+		Number:  15,
+		Type:    descriptorpb.FieldDescriptorProto_TYPE_STRING,
+		Why:     "an ERROR reply to UNINSTALL_NODE says whether that uninstall can still run, and the control plane must not read that out of the text for people in jsonB64",
+	},
 }
 
 func main() {

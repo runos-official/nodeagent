@@ -93,6 +93,18 @@ func TestGetInstallCommandsRequestCarriesNodeAgentVersionOnFieldTen(t *testing.T
 	}
 }
 
+// The control plane releases the guard of a node teardown on this field, so its
+// number is pinned here like the one above.
+func TestFromNodeAgentCarriesUninstallStateOnFieldFifteen(t *testing.T) {
+	fields := (&FromNodeAgent{}).ProtoReflect().Descriptor().Fields()
+	for number, want := range map[protoreflect.FieldNumber]string{1: "jsonB64", 5: "type", 10: "tag", 15: "uninstallState"} {
+		fd := fields.ByNumber(number)
+		if fd == nil || string(fd.Name()) != want || fd.Kind() != protoreflect.StringKind {
+			t.Errorf("field %d is %v, want the string %s", number, fd, want)
+		}
+	}
+}
+
 type taggedField struct {
 	name   string
 	number protoreflect.FieldNumber

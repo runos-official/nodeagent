@@ -98,6 +98,28 @@ cover its own half: `go test ./l2sec/` holds the Go struct tag and the serialize
 other for every field, and `make proto-check` refuses a generated file that protoc-gen-go would not
 produce from its own descriptor. Neither guard can see nodeward's copy.
 
+## `FromNodeAgent` now carries `uninstallState` (2026-12-24)
+
+An ERROR reply to `UNINSTALL_NODE` did not tell whether the uninstall can still run, so nodeward had
+to hold the guard of the teardown without an end. The proto message gains one additive field:
+
+| Message | Field | Number | Type | Wire |
+| --- | --- | --- | --- | --- |
+| `FromNodeAgent` | `uninstallState` | 15 | `string` | length-delimited |
+
+| Value | Meaning | Nodeward |
+| --- | --- | --- |
+| `not_started` | The uninstall of this request did not start and cannot start later. | May release the guard. |
+| `finished_failed` | It ran, failed and ended. The agent does not send it today: the uninstall ends after the reply, in a process that outlives the agent. | May release the guard. |
+| `may_still_run` | It is scheduled or runs, or the agent cannot exclude that. | Keeps the guard. |
+| empty, or any other value | An older agent, or another ERROR reply (a busy agent, a panic, an unknown type). | Read it as `may_still_run`. |
+
+Only an ERROR reply carries the field. The text for people stays in `jsonB64`, so an older nodeward
+records the same reason as before.
+
+**A relay that copies `FromNodeAgent` field by field must copy this one too.** Without it nodeward
+reads an empty value and keeps the guard, which is safe and has no benefit.
+
 ## Node patch facts outbound message
 
 Nodeward must register `NodePatchFactsToServer` in its instruction map. A missing map entry silently drops every report.

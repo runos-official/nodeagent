@@ -625,12 +625,15 @@ func (x *ToClusterAgent) GetTag() string {
 }
 
 type FromNodeAgent struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	JsonB64       string                 `protobuf:"bytes,1,opt,name=jsonB64,proto3" json:"jsonB64,omitempty"`
-	Type          string                 `protobuf:"bytes,5,opt,name=type,proto3" json:"type,omitempty"`
-	Tag           string                 `protobuf:"bytes,10,opt,name=tag,proto3" json:"tag,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	JsonB64 string                 `protobuf:"bytes,1,opt,name=jsonB64,proto3" json:"jsonB64,omitempty"`
+	Type    string                 `protobuf:"bytes,5,opt,name=type,proto3" json:"type,omitempty"`
+	Tag     string                 `protobuf:"bytes,10,opt,name=tag,proto3" json:"tag,omitempty"`
+	// Only an ERROR reply to UNINSTALL_NODE carries it: "not_started", "finished_failed" or
+	// "may_still_run". Read an empty or unknown value as "may_still_run".
+	UninstallState string `protobuf:"bytes,15,opt,name=uninstallState,proto3" json:"uninstallState,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *FromNodeAgent) Reset() {
@@ -680,6 +683,13 @@ func (x *FromNodeAgent) GetType() string {
 func (x *FromNodeAgent) GetTag() string {
 	if x != nil {
 		return x.Tag
+	}
+	return ""
+}
+
+func (x *FromNodeAgent) GetUninstallState() string {
+	if x != nil {
+		return x.UninstallState
 	}
 	return ""
 }
@@ -1742,12 +1752,13 @@ const file_nodeward_l2sec_proto_rawDesc = "" +
 	"\ajsonB64\x18\x01 \x01(\tR\ajsonB64\x12\x12\n" +
 	"\x04type\x18\x05 \x01(\tR\x04type\x12\x10\n" +
 	"\x03tag\x18\n" +
-	" \x01(\tR\x03tag\"O\n" +
+	" \x01(\tR\x03tag\"w\n" +
 	"\rFromNodeAgent\x12\x18\n" +
 	"\ajsonB64\x18\x01 \x01(\tR\ajsonB64\x12\x12\n" +
 	"\x04type\x18\x05 \x01(\tR\x04type\x12\x10\n" +
 	"\x03tag\x18\n" +
-	" \x01(\tR\x03tag\"M\n" +
+	" \x01(\tR\x03tag\x12&\n" +
+	"\x0euninstallState\x18\x0f \x01(\tR\x0euninstallState\"M\n" +
 	"\vToNodeAgent\x12\x18\n" +
 	"\ajsonB64\x18\x01 \x01(\tR\ajsonB64\x12\x12\n" +
 	"\x04type\x18\x05 \x01(\tR\x04type\x12\x10\n" +

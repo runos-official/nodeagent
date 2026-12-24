@@ -2,6 +2,7 @@ package agentstream
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime/debug"
 
@@ -346,11 +347,16 @@ func finalizeInstructionResponse(instruction *l2sec.ToNodeAgent, response *l2sec
 	// Handle any errors from instruction processing
 	if err != nil {
 		roslog.E("Error processing instruction", err, "type", instruction.Type, "tag", instruction.Tag)
-		return &l2sec.FromNodeAgent{
+		reply := &l2sec.FromNodeAgent{
 			JsonB64: err.Error(),
 			Type:    "ERROR",
 			Tag:     instruction.Tag, // Preserve the tag for correlation
 		}
+		var uninstall *uninstallError
+		if errors.As(err, &uninstall) {
+			reply.UninstallState = uninstall.state
+		}
+		return reply
 	}
 
 	// Handlers may return (nil, nil) to signal "suppress ack" (see VIP_ASSIGN).

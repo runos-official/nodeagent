@@ -2,6 +2,7 @@ package agentstream
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"time"
 
@@ -43,6 +44,25 @@ const uninstallStartDelaySeconds = 3
 func HandleUninstallNode() (*pb.FromNodeAgent, error) {
 	return handleUninstallNode(scheduleDetachedUninstall, systemUpdateWatch())
 }
+
+// The values of FromNodeAgent.UninstallState. An ERROR reply does not tell whether the
+// uninstall of this request can still run, and the control plane may accept a new
+// teardown of the node only when it cannot. A third value, "finished_failed", is
+// part of the wire contract; this agent never sends it, because the uninstall ends
+// after the reply, in a process that outlives the agent.
+const (
+	uninstallNotStarted  = "not_started"
+	uninstallMayStillRun = "may_still_run"
+)
+
+// uninstallError is an error that also tells the control plane, in a field of the
+// reply, whether the uninstall can still run.
+type uninstallError struct {
+	error
+	state string
+}
+
+func (e *uninstallError) Unwrap() error { return e.error }
 
 // uninstallReplyWindow is the longest the reply waits for a running package
 // update. Nodeward takes a late reply for 600 seconds from the delete request,
@@ -86,7 +106,7 @@ func handleUninstallNode(schedule func(int) error, watch updateWatch) (*pb.FromN
 		watch.keepStream(uninstallReplyWindow + uninstallReplyGrace)
 	}
 	if err := schedule(uninstallStartDelaySeconds); err != nil {
-		roslog.E("Could not schedule the detached uninstall; nothing was removed", err)
+		roslog.E("Could not schedule the detached uninstall", err)
 		return nil, err
 	}
 	if probeErr != nil {
@@ -102,7 +122,7 @@ func handleUninstallNode(schedule func(int) error, watch updateWatch) (*pb.FromN
 	// packages, and after the update the uninstall takes the lock itself.
 	for start := watch.now(); watch.runs(pid); watch.sleep(uninstallReplyPoll) {
 		if watch.now().Sub(start) >= uninstallReplyWindow {
-			return nil, partialUninstallError(lock)
+			return nil, &uninstallError{partialUninstallError(lock), uninstallMayStillRun}
 		}
 	}
 	return NoContentResponse, nil
@@ -136,6 +156,7 @@ func scheduleDetachedUninstall(delay int) error {
 			}
 			return cmd.Process.Pid, nil
 		},
+		permitDir: "/run",
 	}
 	return scheduleDetachedUninstallWith(delay, runner)
 }
@@ -144,13 +165,49 @@ type uninstallCommandRunner struct {
 	lookPath func(string) (string, error)
 	run      func(string, ...string) ([]byte, error)
 	start    func(string, ...string) (int, error)
+	// permitDir is where the permit file of the uninstall goes. It is not /run/runos,
+	// which the stop of the agent can remove.
+	permitDir string
 }
 
+// scheduleDetachedUninstallWith returns an *uninstallError when it fails.
+//
+// A failed systemd-run does not prove that no unit exists: it also fails when the
+// answer of systemd is late. So the script must first remove a permit file, and a
+// failed schedule removes the same file. Only one of the two can succeed: when it
+// is this function, the script ends without an uninstall, also when it starts later.
 func scheduleDetachedUninstallWith(delay int, runner uninstallCommandRunner) error {
+	permit, permitErr := newUninstallPermit(runner.permitDir)
+	take := ""
+	if permitErr != nil {
+		// The uninstall matters more than the exact state of a failure.
+		roslog.W("Could not create the permit file of the uninstall", permitErr)
+	} else {
+		take = fmt.Sprintf("rm '%s' || exit 0; ", permit)
+	}
 	script := fmt.Sprintf(
-		"sleep %d; /usr/local/bin/runos uninstall --yes; systemctl reboot",
-		delay,
+		"sleep %d; %s/usr/local/bin/runos uninstall --yes; systemctl reboot",
+		delay, take,
 	)
+	err := startDetachedUninstall(delay, script, runner)
+	if err == nil {
+		return nil
+	}
+	if permitErr == nil && os.Remove(permit) == nil {
+		return &uninstallError{err, uninstallNotStarted}
+	}
+	return &uninstallError{err, uninstallMayStillRun}
+}
+
+func newUninstallPermit(dir string) (string, error) {
+	file, err := os.CreateTemp(dir, "runos-uninstall-")
+	if err != nil {
+		return "", err
+	}
+	return file.Name(), file.Close()
+}
+
+func startDetachedUninstall(delay int, script string, runner uninstallCommandRunner) error {
 	path, err := runner.lookPath("systemd-run")
 	if err != nil {
 		// No systemd-run: fall back to a setsid'd shell, which also survives the agent's
