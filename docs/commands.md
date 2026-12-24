@@ -152,6 +152,7 @@ sudo runos uninstall
 **Warning:**
 - This operation is destructive and will remove all Kubernetes resources on the node
 - The node will reboot after uninstallation
+- A package update that runs at the same time (for example unattended-upgrades) is not stopped. The uninstall waits up to 30 minutes for it before it removes the packages. If the update still runs then, the packages stay and the command reports a partial uninstall. Run `sudo runos uninstall --yes` again after the update has ended
 - Configuration and certificates in `/etc/runos/` are preserved
 
 ---

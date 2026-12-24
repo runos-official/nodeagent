@@ -387,7 +387,8 @@ unit back as it found it, changes no file and answers `install_running`. When
 the agent cannot read whether an install runs, it changes no file and
 answers `state_unreadable`. A failure part way leaves the five units masked,
 except `apt-daily-upgrade.service` when it runs an install or when the agent
-cannot tell. `runos uninstall` runs "off" before it removes the node.
+cannot tell. `runos uninstall` runs "off" before it removes the node, and once
+more after it when an install blocked the first "off".
 
 **Refusals and failures.** A node whose units somebody enabled outside RunOS
 is refused (`refused_set_outside_runos`) and nothing on it changes. A failure

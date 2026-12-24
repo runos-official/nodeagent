@@ -74,6 +74,7 @@ that were installed by nodeward. This is DESTRUCTIVE: it wipes Kubernetes
 				roslog.E("Partial uninstall; rebooting anyway because --yes was given", uninstallErr)
 				roslog.Println("Partial uninstall: " + uninstallErr.Error())
 				roslog.Println("Rebooting anyway (--yes) so no orphaned Kubernetes process survives. Inspect /var/log/runos.log for the failing step.")
+				roslog.Println("After the reboot, run `sudo runos uninstall --yes` again to remove what is left.")
 				time.Sleep(5 * time.Second)
 				if err := commons.RebootServer(); err != nil {
 					return roslog.Fail(

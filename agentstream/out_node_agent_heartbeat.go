@@ -3,6 +3,7 @@ package agentstream
 import (
 	"context"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/runos-official/nodeagent/backend"
@@ -35,6 +36,31 @@ type heartbeatRequest struct {
 const heartbeatMessageType = "NodeAgentHeartbeatToServer"
 
 const nodeAgentHeartbeatInterval = 5 * time.Second
+
+// maxConsecutiveHeartbeatFailures ends the connection, so the agent dials again.
+const maxConsecutiveHeartbeatFailures = 10
+
+// heartbeatReplyTimeout is how long one heartbeat waits for its answer.
+const heartbeatReplyTimeout = 10 * time.Second
+
+// heartbeatFailureLimit is the shortest time in which heartbeats that get no
+// answer end the connection.
+const heartbeatFailureLimit = maxConsecutiveHeartbeatFailures * heartbeatReplyTimeout
+
+// streamKeptUntil is the time, in Unix nanoseconds, until which failed heartbeats
+// do not end the connection. See keepStream.
+var streamKeptUntil atomic.Int64
+
+// keepStream keeps the connection open for d although heartbeats fail.
+//
+// Nodeward does not answer the heartbeats of a node from the moment that its
+// delete is accepted, and it takes the uninstall reply only on the connection that
+// carried the request. Without this, the agent ends that connection after ten
+// unanswered heartbeats, and a reply that waits is lost (FCR 4063). A connection
+// that breaks for another reason still ends at once.
+func keepStream(d time.Duration) {
+	streamKeptUntil.Store(time.Now().Add(d).UnixNano())
+}
 
 // heartbeatNodeState is the Kubernetes part of one heartbeat: the roles and the
 // status of this node.
@@ -83,7 +109,7 @@ func NodeAgentHeartbeat() error {
 	}
 
 	// Send the request and wait for a response with a timeout
-	response, err := SendAndWaitForResponseWithTimeout(requestMsg, 10*time.Second)
+	response, err := SendAndWaitForResponseWithTimeout(requestMsg, heartbeatReplyTimeout)
 	if err != nil {
 		roslog.E("Error communicating with RunOS servers", err)
 		return err
@@ -141,29 +167,41 @@ func StartNodeAgentHeartbeatManager(ctx context.Context) chan struct{} {
 
 		roslog.I("Starting agent heartbeat manager")
 
-		consecutiveFailures := 0
-		const maxConsecutiveFailures = 10
-
-		for {
-			select {
-			case <-ticker.C:
-				rebootDetector()
-				if err := NodeAgentHeartbeat(); err != nil {
-					consecutiveFailures++
-					roslog.E("Heartbeat error", err, "consecutive_failures", consecutiveFailures)
-					if consecutiveFailures >= maxConsecutiveFailures {
-						roslog.W("Max consecutive heartbeat failures reached, triggering agent restart", nil, "failures", consecutiveFailures)
-						return
-					}
-				} else {
-					consecutiveFailures = 0
-				}
-			case <-ctx.Done():
-				roslog.I("Heartbeat manager shutting down")
-				return
-			}
-		}
+		runHeartbeats(ctx, ticker.C, func() error {
+			rebootDetector()
+			return NodeAgentHeartbeat()
+		})
 	}()
 
 	return done
+}
+
+// runHeartbeats sends one heartbeat for each tick. It returns when ctx ends, or
+// after too many failures in a row while nothing keeps the stream.
+func runHeartbeats(ctx context.Context, ticks <-chan time.Time, beat func() error) {
+	consecutiveFailures := 0
+	for {
+		select {
+		case <-ticks:
+			err := beat()
+			if err == nil {
+				consecutiveFailures = 0
+				continue
+			}
+			consecutiveFailures++
+			roslog.E("Heartbeat error", err, "consecutive_failures", consecutiveFailures)
+			if consecutiveFailures < maxConsecutiveHeartbeatFailures {
+				continue
+			}
+			if time.Now().UnixNano() < streamKeptUntil.Load() {
+				roslog.I("The connection stays open for the uninstall reply", "failures", consecutiveFailures)
+				continue
+			}
+			roslog.W("Max consecutive heartbeat failures reached, triggering agent restart", nil, "failures", consecutiveFailures)
+			return
+		case <-ctx.Done():
+			roslog.I("Heartbeat manager shutting down")
+			return
+		}
+	}
 }

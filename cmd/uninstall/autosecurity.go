@@ -2,6 +2,7 @@ package uninstall
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/runos-official/nodeagent/roslog"
@@ -25,15 +26,16 @@ func removeAutoSecurityPolicy() autosecurity.Reply {
 // takes away, so it is removed once the Kubernetes files are gone, whatever
 // else failed: a node with no Kubernetes install gets no "on". It stays while
 // a kubeconfig remains, because the fact is then what refuses the "on".
+//
+// Off changes nothing while an automatic update installs packages. The uninstall
+// waits for that update, so off then runs a second time after it (FCR 4063).
 func uninstallWith(off func() autosecurity.Reply, uninstall func(full bool) error, kubernetesFilesRemain func() bool, clearInstallFact func() error) error {
 	reply := off()
-	if reply.Result == autosecurity.ResultApplied {
-		roslog.I("Removed the RunOS automatic security policy", "state", reply.AutomaticUpdateUnitState)
-	} else {
-		roslog.W("Could not remove the RunOS automatic security policy; the uninstall goes on", nil,
-			"result", reply.Result, "reason", reply.Reason, "state", reply.AutomaticUpdateUnitState)
-	}
+	logOff(reply)
 	err := uninstall(true)
+	if reply.Result == autosecurity.ResultFailed && strings.HasPrefix(reply.Reason, autosecurity.ReasonInstallRunning+":") {
+		logOff(off())
+	}
 	if kubernetesFilesRemain() {
 		roslog.W("Kubernetes files remain on the node; the incomplete install record stays, if there is one", nil,
 			"path", installstate.IncompletePath)
@@ -44,4 +46,13 @@ func uninstallWith(off func() autosecurity.Reply, uninstall func(full bool) erro
 			"path", installstate.IncompletePath)
 	}
 	return err
+}
+
+func logOff(reply autosecurity.Reply) {
+	if reply.Result == autosecurity.ResultApplied {
+		roslog.I("Removed the RunOS automatic security policy", "state", reply.AutomaticUpdateUnitState)
+		return
+	}
+	roslog.W("Could not remove the RunOS automatic security policy; the uninstall goes on", nil,
+		"result", reply.Result, "reason", reply.Reason, "state", reply.AutomaticUpdateUnitState)
 }

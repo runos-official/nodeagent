@@ -271,12 +271,49 @@ func PackageLockHeld() (bool, string, error) {
 	return false, "", nil
 }
 
+// PackageLockHolder names the process that holds one of the package manager
+// locks now, and that lock. The pid is 0 when every lock is free. It asks as
+// PackageLockHeld does, so it acquires nothing.
+func PackageLockHolder() (pid int, lock string, err error) {
+	return packageLockHolder(PackageLockPaths)
+}
+
+// ProcessRuns tells whether a process runs. It asks with signal 0, which sends
+// nothing to the process.
+func ProcessRuns(pid int) bool {
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+func packageLockHolder(paths []string) (int, string, error) {
+	for _, path := range paths {
+		held, pid, err := fcntlLockHolder(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return 0, "", fmt.Errorf("cannot probe %s: %w", path, err)
+		}
+		if held {
+			return pid, path, nil
+		}
+	}
+	return 0, "", nil
+}
+
 // FcntlLockHeld asks fcntl whether a write lock on the whole of path would
 // conflict with a lock another process already holds.
 func FcntlLockHeld(path string) (bool, error) {
+	held, _, err := fcntlLockHolder(path)
+	return held, err
+}
+
+// fcntlLockHolder is FcntlLockHeld with the pid of the process that holds the
+// lock.
+func fcntlLockHolder(path string) (bool, int, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	defer func() { _ = f.Close() }()
 
@@ -287,11 +324,11 @@ func FcntlLockHeld(path string) (bool, error) {
 		Len:    0,
 	}
 	if err := syscall.FcntlFlock(f.Fd(), syscall.F_GETLK, &lk); err != nil {
-		return false, err
+		return false, 0, err
 	}
 	// F_GETLK leaves Type as F_UNLCK when nothing conflicts, and otherwise
-	// fills it with the conflicting lock's type.
-	return lk.Type != syscall.F_UNLCK, nil
+	// fills it with the type and the pid of the conflicting lock.
+	return lk.Type != syscall.F_UNLCK, int(lk.Pid), nil
 }
 
 // AptGetLockTimeoutOption makes apt-get itself wait for the dpkg locks, for at

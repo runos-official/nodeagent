@@ -146,7 +146,7 @@ func TestSharedAcknowledgementHandlersReturnIsolatedReplies(t *testing.T) {
 				return handleUninstallNode(func(delay int) error {
 					uninstallDelay = delay
 					return nil
-				})
+				}, noUpdate())
 			},
 		},
 	}

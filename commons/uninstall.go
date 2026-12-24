@@ -1,8 +1,10 @@
 package commons
 
 import (
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/runos-official/nodeagent/roslog"
 	"github.com/runos-official/nodeagent/uc/logcleanup"
@@ -16,6 +18,15 @@ import (
 // so `timeout 300 DEBIAN_FRONTEND=... apt-get` makes timeout try to exec the
 // env-assignment as a command and fail instantly (the apt-remove never runs).
 const aptGet = "apt-get -o DPkg::Lock::Timeout=120 -y"
+
+// UninstallPackageLockCeiling is the longest the uninstall waits for another
+// process to release the package lock, before it gives up on the packages.
+//
+// An automatic update has no useful limit of its own: apt-daily-upgrade.service
+// may run for 12 hours. 30 minutes is the time that Ubuntu itself gives a
+// running update when the machine shuts down (TimeoutStopSec=1800 of
+// unattended-upgrades.service).
+const UninstallPackageLockCeiling = 30 * time.Minute
 
 // kubeletLazyUnmount lazy-unmounts everything under /var/lib/kubelet, deepest first. Lazy,
 // because a mount held by an orphaned process still detaches from the tree. Run under
@@ -226,9 +237,11 @@ func vmGroupFirewallCleanupSteps(confDir, applier, unitDir string) []string {
 
 // unholdRunosPackagesCommand is the best-effort command that releases the apt
 // hold on every package the node install holds. It loops so one unknown or
-// already unheld name cannot stop the rest, and always exits 0.
+// already unheld name cannot stop the rest, and always exits 0. It keeps the
+// error text of apt-mark, because that text says when another process took the
+// package lock, and purgeRunosPackages then tries again.
 func unholdRunosPackagesCommand() string {
-	return "for p in " + strings.Join(HeldPackages, " ") + "; do apt-mark unhold \"$p\" >/dev/null 2>&1 || true; done"
+	return "for p in " + strings.Join(HeldPackages, " ") + "; do apt-mark unhold \"$p\" >/dev/null || true; done"
 }
 
 // PurgeRunosPackagesCommand returns the command that purges every package RunOS
@@ -246,6 +259,65 @@ func PurgeRunosPackagesCommand() string {
 	return "pkgs=$(dpkg-query -W -f='${Package}\\n' " + strings.Join(PurgePackages, " ") + " 2>/dev/null); " +
 		"if [ -n \"$pkgs\" ]; then DEBIAN_FRONTEND=noninteractive timeout 300 " + aptGet + " remove --purge $pkgs; " +
 		"else echo 'no RunOS packages present to purge'; fi"
+}
+
+// purgeRunosPackages releases the holds and purges the RunOS packages, and waits
+// while another process, for example an automatic update, holds the package
+// lock. It never stops that process and never touches a lock file.
+//
+// THE HOLDS ARE RELEASED IN THE SAME ATTEMPT AS THE PURGE. apt-mark needs the
+// package lock too. Released on their own while an update ran, the holds stayed,
+// and apt-get then refused to remove the held packages (FCR 4063).
+func purgeRunosPackages(wait PackageLockWait, run func(command string) (string, error)) error {
+	out, err := wait.Run(func() (string, error) {
+		return run(unholdRunosPackagesCommand() + "; " + PurgeRunosPackagesCommand())
+	})
+	if err != nil {
+		roslog.E("Uninstall critical step failed", err, "step", "purge packages", "output", roslog.Mask(out))
+	}
+	return err
+}
+
+// waitForPackageUpdate waits until the process that holds the package lock has
+// ended. An update releases the lock between two packages, so a free lock alone
+// does not tell that the update is done. It takes the time from the ceiling of
+// wait, so the purge does not wait as long again.
+//
+// THE UNINSTALL CALLS IT BEFORE IT TOUCHES WIREGUARD, DNS OR THE FIREWALL. The only
+// name server of a node is its own dnsmasq on the WireGuard address, so without
+// wg0 the update can not download and the agent can not dial again. After the
+// firewall is flushed, a machine that drops by default can be out of reach until
+// its reboot. Neither may last as long as an update.
+func waitForPackageUpdate(wait *PackageLockWait, holder func() (int, string, error), runs func(pid int) bool) error {
+	start := wait.Now()
+	update := *wait
+	pid, lock := 0, ""
+	update.Probe = func() (bool, string, error) {
+		if pid > 0 && runs(pid) {
+			return true, lock, nil
+		}
+		var err error
+		pid, lock, err = holder()
+		return lock != "", lock, err
+	}
+	_, err := update.Run(func() (string, error) { return "", nil })
+	wait.Ceiling -= wait.Now().Sub(start)
+	return err
+}
+
+// uninstallPackageLockWait is the lock wait of the uninstall. It tells the
+// person at the terminal and the log what the uninstall waits for.
+func uninstallPackageLockWait() PackageLockWait {
+	wait := NewPackageLockWait(func(lock string, waited time.Duration) {
+		if lock == "" {
+			lock = "held by another process"
+		}
+		roslog.I("The uninstall waits for the package lock", "lock", lock, "waited", waited.Round(time.Second).String(), "atMost", UninstallPackageLockCeiling.String())
+		roslog.Println(fmt.Sprintf("Waiting for a package update to end (%s): %s so far, at most %s",
+			lock, waited.Round(time.Second), UninstallPackageLockCeiling))
+	})
+	wait.Ceiling = UninstallPackageLockCeiling
+	return wait
 }
 
 // step runs a best-effort cleanup command. Its raw output is sent to the durable
@@ -367,6 +439,10 @@ func Uninstall(full bool) error {
 	}
 	roslog.Println("done")
 
+	// --- Wait for a running package update ---------------------------------
+	packageLock := uninstallPackageLockWait()
+	updateErr := waitForPackageUpdate(&packageLock, PackageLockHolder, ProcessRuns)
+
 	// --- DNS link guard (best-effort) --------------------------------------
 	// BEFORE the WireGuard block on purpose: this unit pulls wg0 back up every time it restarts,
 	// so tearing wg0 down first would just hand it a fresh interface to re-create.
@@ -456,16 +532,22 @@ func Uninstall(full bool) error {
 
 	// --- Packages (load-bearing) -------------------------------------------
 	roslog.Print("Removing packages... ")
-	// Unhold every package the node install holds so apt can purge them
-	// (best-effort; a held package makes the purge below fail). FCR 933 added the
-	// runtime packages to the Kubernetes trio.
-	step(unholdRunosPackagesCommand())
-	// Purge ALL RunOS-installed packages in a SINGLE non-interactive apt-get (was
-	// five separate, slow, lock-contending invocations, the long delay). Bounded by
-	// the dpkg-lock timeout above plus an overall `timeout`. The name list and the
-	// dpkg-query filter live in PurgeRunosPackagesCommand, beside the unhold loop
-	// the list must agree with.
-	critical("purge packages", PurgeRunosPackagesCommand())
+	// Release the holds and purge ALL RunOS-installed packages in a SINGLE
+	// non-interactive apt-get (was five separate, slow, lock-contending
+	// invocations, the long delay). The wait for a running package update is
+	// bounded by UninstallPackageLockCeiling. The name list and the dpkg-query
+	// filter live in PurgeRunosPackagesCommand, beside the unhold loop the list
+	// must agree with.
+	if err := purgeRunosPackages(packageLock, ExecuteCommandGetResponse2); err != nil {
+		label := "purge packages"
+		if errors.Is(err, ErrPackageLockTimeout) {
+			if updateErr != nil {
+				err = updateErr // it names the whole wait
+			}
+			label += " (" + err.Error() + ")"
+		}
+		failed = append(failed, label)
+	}
 	step("DEBIAN_FRONTEND=noninteractive timeout 120 " + aptGet + " autoremove || true")
 	step("apt-get clean || true")
 	// Remove Kubernetes apt repo (best-effort)

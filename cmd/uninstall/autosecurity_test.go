@@ -43,6 +43,31 @@ func TestUninstallRemovesThePolicyFirst(t *testing.T) {
 	}
 }
 
+// FCR 4063: "off" changes nothing while an automatic update installs packages,
+// so the policy stayed on the machine. The uninstall waits for that update, and
+// "off" runs once more after it.
+func TestUninstallRemovesThePolicyAfterTheUpdateThatBlockedIt(t *testing.T) {
+	var calls []string
+	replies := []autosecurity.Reply{
+		{Result: autosecurity.ResultFailed, Reason: autosecurity.ReasonInstallRunning + ": x"},
+		{Result: autosecurity.ResultApplied, AutomaticUpdateUnitState: "masked"},
+	}
+	err := uninstallWith(
+		func() autosecurity.Reply {
+			calls = append(calls, "off")
+			reply := replies[0]
+			replies = replies[1:]
+			return reply
+		},
+		func(bool) error { calls = append(calls, "uninstall"); return nil },
+		noKubernetes,
+		func() error { calls = append(calls, "clear"); return nil },
+	)
+	if err != nil || !slices.Equal(calls, []string{"off", "uninstall", "off", "clear"}) {
+		t.Errorf("err = %v, calls = %v, want off, uninstall, off, clear", err, calls)
+	}
+}
+
 func noKubernetes() bool { return false }
 
 // After the uninstall no incomplete install fact remains, also after a failed
