@@ -620,6 +620,8 @@ func checkCurlAndBaseTooling() error {
 		{bin: "systemctl", pkg: "systemd"},
 		{bin: "sha256sum", pkg: "coreutils"},
 		{bin: "gpg", pkg: "gnupg"},
+		// The package lock check here and the upgrade checks of RunOS look for running processes with it.
+		{bin: "pgrep", pkg: "procps"},
 	}
 
 	var missingBins []string
