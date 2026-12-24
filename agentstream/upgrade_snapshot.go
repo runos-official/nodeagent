@@ -282,9 +282,8 @@ func writePreUpgradeFacts(path string, f preUpgradeFacts) error {
 // control plane are there or the caller names this node as the first control
 // plane, is an error and not a worker (FCR 3051): kubeadm moves the old
 // manifest away before it puts the new one in place, so an upgrade that was cut
-// off there leaves the node without it. kubelet is the kubelet version of the
-// node, for the repair text.
-func isControlPlaneNode(kubelet string, isFirstCp bool) (bool, error) {
+// off there leaves the node without it.
+func isControlPlaneNode(isFirstCp bool) (bool, error) {
 	manifests := filepath.Dir(upgradeAPIServerManifest)
 	evidence := ""
 	for _, path := range []string{
@@ -319,32 +318,47 @@ func isControlPlaneNode(kubelet string, isFirstCp bool) (bool, error) {
 	return false, fmt.Errorf("this node is a control plane (%s), but its API server manifest %s does not exist. "+
 		"An earlier Kubernetes upgrade may have been cut off while it replaced the manifest. The upgrade stops before any "+
 		"change. %s When the API server of the node runs, start the upgrade again. Or return the node to the previous "+
-		"version, when RunOS offers it", evidence, upgradeAPIServerManifest, manifestRepair(kubelet))
+		"version, when RunOS offers it", evidence, upgradeAPIServerManifest, manifestRepair())
 }
 
-// apiServerImageVersion finds the version of the API server image in a manifest.
-var apiServerImageVersion = regexp.MustCompile(`(?m)^\s*image:\s*["']?\S*/kube-apiserver:v([^\s"'@]+)`)
+// manifestImageVersion reads the version of the component image in a static pod
+// manifest of kubeadm, or "" when the file has none.
+func manifestImageVersion(path, component string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	image := regexp.MustCompile(`(?m)^\s*image:\s*["']?\S*/` + regexp.QuoteMeta(component) + `:v([^\s"'@]+)`)
+	if found := image.FindSubmatch(data); found != nil {
+		return string(found[1])
+	}
+	return ""
+}
 
 // manifestRepair says which API server manifest to put back. kubeadm keeps the
 // backup folder after a finished upgrade too, and a folder need not hold this
-// manifest. So it names a folder only when the manifest in it has the kubelet
-// version of the node: an upgrade that was cut off in the kubeadm step has not
-// moved the kubelet yet. An older manifest would start an older API server.
-func manifestRepair(kubelet string) string {
-	want := "the kubelet version of this node"
-	if kubelet != "" {
-		want += " (" + kubelet + ")"
-	}
+// manifest, so it names a folder only when the version in it is the one that the
+// API server ran last. An older manifest would start an older API server on the
+// data of the newer one.
+//
+// The controller manager gives that version: kubeadm replaces it after the API
+// server, so a cut off upgrade leaves the old one. The kubelet does not: it can
+// be behind the control plane of its own node after a failed package step.
+func manifestRepair() string {
 	name := filepath.Base(upgradeAPIServerManifest)
+	version := manifestImageVersion(filepath.Join(filepath.Dir(upgradeAPIServerManifest), "kube-controller-manager.yaml"),
+		"kube-controller-manager")
+	if version == "" {
+		return "Restore a manifest with the version that the API server of this node ran last, and no older one."
+	}
 	backup := newestKubeadmBackupDir(upgradeKubeadmTmpDir, time.Time{}, func(dir string) bool {
-		data, err := os.ReadFile(filepath.Join(dir, name))
-		found := apiServerImageVersion.FindSubmatch(data)
-		return err == nil && kubelet != "" && found != nil && string(found[1]) == kubelet
+		return manifestImageVersion(filepath.Join(dir, name), "kube-apiserver") == version
 	})
 	if backup == "" {
-		return "Restore a manifest whose kube-apiserver image has " + want + "."
+		return fmt.Sprintf("Restore a manifest whose kube-apiserver image has the version of the controller manager of this node (%s).", version)
 	}
-	return fmt.Sprintf("Put the manifest back on the node: %s has %s.", filepath.Join(backup, name), want)
+	return fmt.Sprintf("Put the manifest back on the node: %s has the version of the controller manager of this node (%s).",
+		filepath.Join(backup, name), version)
 }
 
 // snapshotSection runs the snapshot step of plan section 3.2. A worker skips
@@ -352,7 +366,7 @@ func manifestRepair(kubelet string) string {
 // sets run.snapshot and run.facts. Any error ends the upgrade at snapshot with
 // nothing changed.
 func (r *upgradeRun) snapshotSection(target string, isFirstCp bool) error {
-	if isCp, err := isControlPlaneNode(r.previous, isFirstCp); err != nil || !isCp {
+	if isCp, err := isControlPlaneNode(isFirstCp); err != nil || !isCp {
 		return err
 	}
 	dbPath := filepath.Join(upgradeSnapshotDir, preUpgradeSnapshotName)

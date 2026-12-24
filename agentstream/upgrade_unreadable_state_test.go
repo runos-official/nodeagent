@@ -63,6 +63,7 @@ func TestUpgradeRefusesAControlPlaneWithoutItsAPIServerManifest(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 				t.Fatal(err)
 			}
+			// Without a controller manager no version is known, so no folder is named.
 			backup := kubeadmBackup(t, rec, 1, "1.35.4")
 			if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
 				t.Fatal(err)
@@ -70,12 +71,23 @@ func TestUpgradeRefusesAControlPlaneWithoutItsAPIServerManifest(t *testing.T) {
 			seedSnapshot(t, rec, seededFacts("1.35.9", true, false), "snapshot of the first attempt")
 
 			got := runUpgrade(t, validUpgradeRequest())
-			requireRefusedUnchanged(t, rec, got, "snapshot", file, upgradeAPIServerManifest, backup,
-				"return the node to the previous version")
+			requireRefusedUnchanged(t, rec, got, "snapshot", file, upgradeAPIServerManifest,
+				"the version that the API server of this node ran last", "return the node to the previous version")
+			if strings.Contains(got.Message, filepath.Dir(backup)) {
+				t.Errorf("the message names a backup of an unknown version: %s", got.Message)
+			}
 			if kept := string(readFile(t, rec.snapshotFile())); kept != "snapshot of the first attempt" {
 				t.Errorf("the snapshot changed to %q", kept)
 			}
 		})
+	}
+}
+
+func writeComponentManifest(t *testing.T, path, component, version string) {
+	t.Helper()
+	text := "spec:\n  containers:\n  - name: " + component + "\n    image: registry.k8s.io/" + component + ":v" + version + "\n"
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -89,10 +101,7 @@ func kubeadmBackup(t *testing.T, rec *upgradeRecorder, day int, version string) 
 	}
 	path := filepath.Join(dir, "kube-apiserver.yaml")
 	if version != "" {
-		text := "spec:\n  containers:\n  - name: kube-apiserver\n    image: registry.k8s.io/kube-apiserver:v" + version + "\n"
-		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeComponentManifest(t, path, "kube-apiserver", version)
 	}
 	at := time.Date(2026, 12, day, 10, 0, 0, 0, time.UTC)
 	if err := os.Chtimes(dir, at, at); err != nil {
@@ -102,18 +111,20 @@ func kubeadmBackup(t *testing.T, rec *upgradeRecorder, day int, version string) 
 }
 
 // kubeadm keeps a backup folder after a finished upgrade too, and a folder can
-// lack the manifest. The repair names only the manifest of the version that the
-// kubelet of the node has (1.35.4 in the recorder).
-func TestUpgradeNamesOnlyAManifestBackupOfTheKubeletVersion(t *testing.T) {
+// lack the manifest. The repair names only a manifest of the version that the
+// controller manager has (1.35.6). The kubelet of the recorder is behind it, at
+// 1.35.4, as after an upgrade whose kubelet package step failed.
+func TestUpgradeNamesOnlyAManifestBackupOfTheLastVersion(t *testing.T) {
 	for name, tc := range map[string]struct {
 		versions []string // the folders, the oldest first
 		want     int      // the index of the folder to name, or -1
 	}{
-		"the newest folder has no such file":  {[]string{"1.35.4", ""}, 0},
-		"the newest folder has an older one":  {[]string{"1.35.4", "1.34.9"}, 0},
-		"the newest of two that fit":          {[]string{"1.35.4", "1.35.4"}, 1},
-		"only a finished upgrade left one":    {[]string{"1.34.9"}, -1},
-		"a longer version is another version": {[]string{"1.35.40"}, -1},
+		"the newest folder has no such file":  {[]string{"1.35.6", ""}, 0},
+		"the newest folder has an older one":  {[]string{"1.35.6", "1.34.9"}, 0},
+		"the newest of two that fit":          {[]string{"1.35.6", "1.35.6"}, 1},
+		"one folder has the kubelet version":  {[]string{"1.35.4", "1.35.6"}, 1},
+		"only the kubelet version is there":   {[]string{"1.35.4"}, -1},
+		"a longer version is another version": {[]string{"1.35.60"}, -1},
 		"no folder":                           {nil, -1},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -122,12 +133,14 @@ func TestUpgradeNamesOnlyAManifestBackupOfTheKubeletVersion(t *testing.T) {
 			if err := os.Remove(upgradeAPIServerManifest); err != nil {
 				t.Fatal(err)
 			}
+			writeComponentManifest(t, filepath.Join(filepath.Dir(upgradeAPIServerManifest), "kube-controller-manager.yaml"),
+				"kube-controller-manager", "1.35.6")
 			var paths []string
 			for i, version := range tc.versions {
 				paths = append(paths, kubeadmBackup(t, rec, i+1, version))
 			}
 			got := runUpgrade(t, validUpgradeRequest())
-			requireRefusedUnchanged(t, rec, got, "snapshot", "the kubelet version of this node (1.35.4)")
+			requireRefusedUnchanged(t, rec, got, "snapshot", "the version of the controller manager of this node (1.35.6)")
 			for i, path := range paths {
 				if named := strings.Contains(got.Message, filepath.Dir(path)); named != (i == tc.want) {
 					t.Errorf("folder %d named = %t, want %t: %s", i, named, i == tc.want, got.Message)
