@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -196,15 +197,17 @@ func TestPackageLocksLookForUnattendedUpgrades(t *testing.T) {
 	}
 }
 
-// The check can wait for minutes, so it comes after every other check that needs no network.
-func TestPackageLocksAreTheLastLocalCheck(t *testing.T) {
-	last := ""
+// The check can wait for minutes, so it comes after every other check that needs no network. Only
+// the reboot check comes later, because the update that ended can be what needs the reboot.
+func TestPackageLocksAndThenRebootAreTheLastLocalChecks(t *testing.T) {
+	var local []string
 	for _, c := range preflightChecks() {
 		if !c.fatal && !c.net {
-			last = c.name
+			local = append(local, c.name)
 		}
 	}
-	if last != "package-locks" {
-		t.Errorf("the last local check is %q, want package-locks", last)
+	want := []string{"package-locks", "reboot-required"}
+	if got := local[len(local)-2:]; !slices.Equal(got, want) {
+		t.Errorf("the last local checks are %q, want %q", got, want)
 	}
 }
