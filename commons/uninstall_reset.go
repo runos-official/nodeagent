@@ -13,16 +13,20 @@ import (
 const kubeadmResetCommand = "if command -v kubeadm >/dev/null 2>&1; then timeout -k 10 120 kubeadm reset -f; fi"
 
 // resetCutInCleanup reports whether the time limit ended kubeadm while it cleaned
-// this machine. kubeadm prints the marker after it took the etcd member of the
-// machine out of the cluster. What follows is only local: it removes the
-// containers one by one, which takes minutes on a node with many pods, and
-// deletes folders. The uninstall does both itself. Nothing does the etcd member
-// again, so a reset that was cut before the marker is a failure.
+// this machine. kubeadm prints the marker after the phase that takes the etcd
+// member of the machine out of the cluster. What follows is only local: it
+// removes the containers one by one, which takes minutes on a node with many
+// pods, and deletes folders. The uninstall does both itself. Nothing does the
+// etcd member again, so the reset is a failure when it was cut before the marker,
+// and when kubeadm warned that it could not remove the member or had no
+// configuration to do it.
 func resetCutInCleanup(out string, err error) bool {
 	const timeLimitReached = 124 // the exit code of timeout
 	var exit *exec.ExitError
 	return errors.As(err, &exit) && exit.ExitCode() == timeLimitReached &&
-		strings.Contains(out, "[reset] Stopping the kubelet service")
+		strings.Contains(out, "[reset] Stopping the kubelet service") &&
+		!strings.Contains(out, "Failed to remove etcd member") &&
+		!strings.Contains(out, "No kubeadm config")
 }
 
 // kubernetesStoppedCommand passes when no kubelet and no process of a pod runs.
@@ -56,6 +60,6 @@ func resetFailure(out string, err error, stopped func() bool) string {
 	case !stopped():
 		return "kubeadm reset (it reached its time limit, and Kubernetes processes still run)"
 	}
-	roslog.I("kubeadm reset reached its time limit while it removed containers; the uninstall removed the rest")
+	roslog.I("kubeadm reset reached its time limit while it cleaned up the machine; the uninstall removed the rest")
 	return ""
 }
