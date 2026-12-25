@@ -25,6 +25,7 @@ runos [command] [flags]
 - `kubeproxy` - Manage the local HAProxy Kubernetes API proxy
 - `etcd` - Manage etcd cluster membership
 - `maintenance packages` - Move held runtime packages to a newer revision of the same version
+- `maintenance haproxy` - Update haproxy to the newest version of the same release line
 - `maintenance auto-security on|off|status` - Turn the RunOS automatic security updates on or off on this node, or show their state
 - `set-config <key> <value>` - Set and persist a configuration value
 
@@ -628,6 +629,55 @@ none.
 **Result reasons:** `dry-run`, `install-failed`, `install-unverified`,
 `lock-timeout`, `no-candidate`, `not-installed`, `not-newer-revision`,
 `unhold-failed` and `unreadable-version`.
+
+---
+
+### `maintenance haproxy`
+
+Update haproxy to the newest version of the same release line, for example from
+2.8.5 to 2.8.30. Ubuntu ships security updates of haproxy also as a new upstream
+version, and `maintenance packages` never installs those.
+
+```bash
+sudo runos maintenance haproxy [--dry-run] [--json]
+```
+
+The command restarts haproxy, so the path of this node to the Kubernetes API is
+away for some seconds. Running pods go on. Update one node at a time.
+
+**What it does:**
+1. It checks that an API server answers through haproxy now, with tries for 15 seconds. Otherwise it changes nothing.
+2. It downloads the installed version and the new one. When it cannot get the installed version, from the package sources, the package cache of the node or the folder below, it changes nothing, because there is no way back. It keeps the file of the installed version in `/var/lib/runos/haproxy-previous` until the next update.
+3. It installs the new version, keeps `/etc/haproxy/haproxy.cfg`, and restarts haproxy.
+4. It waits up to 60 seconds until an API server answers through haproxy. When haproxy does not start or none answers, it puts the version from before back, restarts haproxy and checks again.
+5. It holds the package again when it was held before.
+
+Before the change it waits at most 5 minutes in total for the package lock.
+
+To go back later by hand:
+
+```bash
+sudo apt-get install --allow-downgrades --allow-change-held-packages /var/lib/runos/haproxy-previous/haproxy_*.deb
+sudo systemctl restart haproxy
+sudo apt-mark hold haproxy
+```
+
+**Flags:**
+- `--dry-run` - Check and report, and change nothing.
+- `--json` - Write one JSON result object to standard output.
+
+**Result reasons:** `api-path-down-before`, `api-path-lost`, `download-failed`,
+`dry-run`, `hold-failed`, `hold-unreadable`, `install-changed-nothing`,
+`install-failed`, `install-unverified`, `installed-version-not-available`,
+`no-candidate`, `not-installed`, `old-program-running`, `other-release-line`, `restart-failed`,
+`unhold-failed`, `unreadable-version` and `up-to-date`. With `hold-failed` haproxy is
+updated and works, and only its hold is missing. With `old-program-running` the
+newest version is installed, but the program from before still runs, for example
+because an earlier update was cut off. Run `sudo systemctl restart haproxy` and
+check that it starts, before you reboot the node.
+
+When the command itself was cut off, the hold of the package can be missing. Check
+it with `apt-mark showhold`, and set it again with `sudo apt-mark hold haproxy`.
 
 ---
 

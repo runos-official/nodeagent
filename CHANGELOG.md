@@ -9,6 +9,10 @@ as the GitHub release notes, so every released version needs a section here.
 
 ## v1.10.2
 
+### Added
+
+- `runos maintenance haproxy` updates haproxy to the newest version of the same release line, for example from 2.8.5 to 2.8.30. Ubuntu ships security updates of haproxy also as a new upstream version, and `runos maintenance packages` never installs those. The command restarts haproxy, so the path of the node to the Kubernetes API is away for some seconds. When the new version does not start or no API server answers through it, the command puts the version from before back. It keeps the package from before in `/var/lib/runos/haproxy-previous`.
+
 ### Fixed
 
 - `runos install` and `runos install k8s` refuse to run on a node that is already part of a cluster. Before, a second run reset Kubernetes on the node, and on the first control plane it also removed the etcd data, without a question. The refusal names the ways on: `sudo runos install wireguard` repairs the VPN only, and for a wanted new install you delete the node in RunOS first and use a new join command. An install that failed before the node became ready can still be repeated. When RunOS refuses because the node was ready once, the mark of an incomplete install ends, so automatic security updates can be turned on again. Four help texts that named `sudo runos install` for a running node are corrected.

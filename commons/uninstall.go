@@ -582,6 +582,7 @@ func Uninstall(full bool) error {
 		// BLOCKED by the already-registered preflight check. An uninstall that
 		// DESTROYS the node must remove its identity too, leaving a clean slate.
 		step("rm -rf /etc/runos || true")
+		step("rm -rf " + HAProxyWayBackDir + " || true")
 	}
 
 	if len(failed) > 0 {
@@ -610,6 +611,9 @@ func upgradeDataWipeSteps() []criticalCleanup {
 	recordLabel, recordCommand := K8sUpgradeRecordWipeStep(K8sUpgradeRecordDir)
 	return []criticalCleanup{{snapshotLabel, snapshotCommand}, {recordLabel, recordCommand}}
 }
+
+// HAProxyWayBackDir keeps the haproxy package from before the last haproxy update.
+const HAProxyWayBackDir = "/var/lib/runos/haproxy-previous"
 
 // EtcdSnapshotDir holds the etcd snapshot that the Kubernetes upgrade takes on a
 // control plane before it changes anything (contract K7). The snapshot holds

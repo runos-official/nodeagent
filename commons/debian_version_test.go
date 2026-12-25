@@ -270,3 +270,28 @@ func TestCrossCheckVersionsAreValidForDpkg(t *testing.T) {
 		}
 	}
 }
+
+func TestIsNewerInSameReleaseLine(t *testing.T) {
+	for _, c := range []struct {
+		installed, candidate string
+		want, wantErr        bool
+	}{
+		{installed: "2.8.5-1ubuntu3", candidate: "2.8.30-0ubuntu0.24.04.2", want: true},
+		{installed: "2.8.5-1ubuntu3", candidate: "2.8.5-1ubuntu3.4", want: true},
+		{installed: "2.8.30-0ubuntu0.24.04.2", candidate: "2.8.30-0ubuntu0.24.04.2"},
+		{installed: "2.8.30-0ubuntu0.24.04.2", candidate: "2.8.5-1ubuntu3"},
+		{installed: "2.8.5-1ubuntu3", candidate: "2.9.1-1"},
+		{installed: "2.8.5-1ubuntu3", candidate: "3.8.5-1"},
+		{installed: "2.8.5-1ubuntu3", candidate: "2.80.1-1"},
+		{installed: "2.8.5-1ubuntu3", candidate: "1:2.8.30-1"},
+		{installed: "2-1", candidate: "3-1"},
+		{installed: "2.8~rc1-1", candidate: "2.8.1-1"},
+		{installed: "", candidate: "2.8.30-1", wantErr: true},
+		{installed: "2.8.5-1", candidate: "unknown", wantErr: true},
+	} {
+		got, err := IsNewerInSameReleaseLine(c.installed, c.candidate)
+		if got != c.want || (err != nil) != c.wantErr {
+			t.Errorf("IsNewerInSameReleaseLine(%q, %q) = %v, %v, want %v, error %v", c.installed, c.candidate, got, err, c.want, c.wantErr)
+		}
+	}
+}

@@ -240,3 +240,49 @@ func IsSameUpstreamNewerRevision(installed, candidate string) (bool, error) {
 	}
 	return verrevcmp(pc.revision, pi.revision) > 0, nil
 }
+
+// IsNewerInSameReleaseLine reports whether candidate is newer than installed and
+// in the same release line: the same epoch and the same first two numbers of the
+// upstream version, such as 2.8 for 2.8.5 and 2.8.30. A release line gets
+// corrections only, so its newer version still reads the configuration of the
+// older one. It returns an error when either version cannot be read; the caller
+// must not move the package then.
+func IsNewerInSameReleaseLine(installed, candidate string) (bool, error) {
+	newer, err := compareDebianVersions(candidate, installed)
+	if err != nil || newer <= 0 {
+		return false, err
+	}
+	pi, err := parseDebianVersion(installed)
+	if err != nil {
+		return false, err
+	}
+	pc, err := parseDebianVersion(candidate)
+	if err != nil {
+		return false, err
+	}
+	li, okInstalled := releaseLine(pi.upstream)
+	lc, okCandidate := releaseLine(pc.upstream)
+	return okInstalled && okCandidate && pi.epoch == pc.epoch && li == lc, nil
+}
+
+// releaseLine gives the first two numbers of an upstream version, without
+// leading zeros. ok is false when the version does not start with two numbers.
+func releaseLine(upstream string) (line [2]string, ok bool) {
+	parts := strings.SplitN(upstream, ".", 3)
+	if len(parts) < 2 {
+		return line, false
+	}
+	for i := range line {
+		number := parts[i]
+		for j := 0; j < len(number); j++ {
+			if !isASCIIDigit(number[j]) {
+				return line, false
+			}
+		}
+		if number == "" {
+			return line, false
+		}
+		line[i] = strings.TrimLeft(number, "0")
+	}
+	return line, true
+}

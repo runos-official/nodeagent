@@ -76,14 +76,18 @@ type systemPackageRunner struct {
 // each 30 seconds after that.
 func newSystemPackageRunner(stderr io.Writer) systemPackageRunner {
 	return systemPackageRunner{
-		exec: execPackageCommand,
-		lockWait: commons.NewPackageLockWait(func(lock string, waited time.Duration) {
-			if lock == "" {
-				lock = "held by another process"
-			}
-			fmt.Fprintf(stderr, "Waiting for the package lock (%s): %s so far, at most %s\n",
-				lock, waited.Round(time.Second), commons.PackageLockCeiling)
-		}),
+		exec:     execPackageCommand,
+		lockWait: commons.NewPackageLockWait(packageLockProgress(stderr, commons.PackageLockCeiling)),
+	}
+}
+
+func packageLockProgress(stderr io.Writer, atMost time.Duration) func(string, time.Duration) {
+	return func(lock string, waited time.Duration) {
+		if lock == "" {
+			lock = "held by another process"
+		}
+		fmt.Fprintf(stderr, "Waiting for the package lock (%s): %s so far, at most %s\n",
+			lock, waited.Round(time.Second), atMost.Round(time.Second))
 	}
 }
 
@@ -420,4 +424,9 @@ func writeReport(cmd *cobra.Command, report packageReport, jsonOutput bool) erro
 }
 
 // RootCmd is the maintenance command registered by the node agent CLI.
-var RootCmd = newRootCmd(newSystemPackageRunner(os.Stderr))
+var RootCmd = func() *cobra.Command {
+	runner := newSystemPackageRunner(os.Stderr)
+	root := newRootCmd(runner)
+	root.AddCommand(newHAProxyCmd(newHAProxySystemRunner(os.Stderr)))
+	return root
+}()
