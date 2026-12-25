@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // KubectlPath is the kubectl program. It is a variable, so that a test can run
@@ -204,8 +205,8 @@ func RunKubectlCommand(kubectlArgs []string) (string, error) {
 // InstallHelmChart installs the given Helm chart (HTTP or OCI repo) into the
 // namespace and returns the helm command output.
 func InstallHelmChart(repoURL, myRepoName, myChartName, chartName, namespace, valuesURL, version string) (string, error) {
-	return withHelmRelease(namespace, myChartName, func() (string, error) {
-		if err := waitForHelmLock(namespace, myChartName); err != nil {
+	return withHelmRelease(namespace, myChartName, func(r *helmRelease, until time.Time) (string, error) {
+		if err := r.waitForHelmLock(namespace, myChartName, until); err != nil {
 			return "", err
 		}
 		// Check if this is an OCI-based chart
@@ -329,7 +330,7 @@ func handleTraditionalChartInstall(repoURL, myRepoName, myChartName, chartName, 
 // UninstallHelmChart uninstalls the named Helm release from the namespace and
 // returns the helm command output.
 func UninstallHelmChart(myRepoName, myChartName, namespace string) (string, error) {
-	return withHelmRelease(namespace, myChartName, func() (string, error) {
+	return withHelmRelease(namespace, myChartName, func(*helmRelease, time.Time) (string, error) {
 		return uninstallHelmChart(myRepoName, myChartName, namespace)
 	})
 }

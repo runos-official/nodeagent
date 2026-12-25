@@ -40,6 +40,7 @@ rm -f status
 			t.Fatal(err)
 		}
 	}
+	helmReleases.Clear()
 	oldPath, oldSleep, oldNow := KubectlPath, helmSleep, helmNow
 	t.Cleanup(func() { KubectlPath, helmSleep, helmNow = oldPath, oldSleep, oldNow })
 	KubectlPath = filepath.Join(dir, "kubectl")
@@ -110,14 +111,81 @@ func TestHelmInstallClearsALockThatNobodyHoldsAnyMore(t *testing.T) {
 func TestHelmInstallDoesNotTrustAClockThatIsAhead(t *testing.T) {
 	dir := helmCluster(t)
 	pendingSince(t, dir, "pending-upgrade", -time.Hour)
-	now := time.Now()
-	helmNow = func() time.Time { return now }
-	helmSleep = func(d time.Duration) { now = now.Add(d) }
+	advance := fakeHelmClock()
+	if _, err := installCertManager(); err == nil {
+		t.Fatal("the lock went at the first look")
+	}
+	advance(helmLockStale)
 	if out, err := installCertManager(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
 	if !strings.Contains(calls(t, dir), "kubectl delete secrets") {
 		t.Fatalf("calls:\n%s", calls(t, dir))
+	}
+}
+
+// fakeHelmClock lets the time go on only by the waits, and by what the test adds.
+func fakeHelmClock() func(time.Duration) {
+	now := time.Now()
+	helmNow = func() time.Time { return now }
+	helmSleep = func(d time.Duration) { now = now.Add(d) }
+	return func(d time.Duration) { now = now.Add(d) }
+}
+
+// The caller gives an install 150 seconds or more in all, and three tries. The
+// helm of the first try was killed at once.
+func TestHelmInstallAfterAKilledHelmSaysWhenATryHelps(t *testing.T) {
+	dir := helmCluster(t)
+	pendingSince(t, dir, "pending-install", 0)
+	advance := fakeHelmClock()
+	start := helmNow()
+	for try := 1; try <= 3; try++ {
+		before := helmNow()
+		_, err := installCertManager()
+		if err == nil {
+			t.Fatalf("try %d cleared a young lock", try)
+		}
+		if took := helmNow().Sub(before); took > 90*time.Second {
+			t.Fatalf("try %d held its worker for %s", try, took)
+		}
+		for _, want := range []string{"cert-manager", "pending-install", "revision 3", start.Add(helmLockStale).UTC().Format("2006-01-02T15:04")} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("no %q in: %v", want, err)
+			}
+		}
+		advance(2 * time.Second)
+	}
+	if strings.Contains(calls(t, dir), "kubectl") || strings.Contains(calls(t, dir), "helm upgrade") {
+		t.Fatalf("calls:\n%s", calls(t, dir))
+	}
+	advance(helmLockStale)
+	before := helmNow()
+	if out, err := installCertManager(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if helmNow() != before {
+		t.Fatal("the try after the time in the error waited")
+	}
+}
+
+func TestHelmInstallDoesNotWaitLongForAnOperationOfThisAgent(t *testing.T) {
+	dir := helmCluster(t)
+	fakeHelmClock()
+	before := helmNow()
+	_, err := withHelmRelease("cert-manager", "cert-manager", func(*helmRelease, time.Time) (string, error) {
+		return installCertManager()
+	})
+	if err == nil || !strings.Contains(err.Error(), "release cert-manager is busy") {
+		t.Fatalf("got %v", err)
+	}
+	if took := helmNow().Sub(before); took > 90*time.Second {
+		t.Fatalf("waited %s", took)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "calls")); err == nil {
+		t.Fatalf("calls:\n%s", calls(t, dir))
+	}
+	if out, err := installCertManager(); err != nil {
+		t.Fatalf("the slot stays held: %v: %s", err, out)
 	}
 }
 
