@@ -2,7 +2,10 @@ package roslog
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -43,19 +46,12 @@ func initLogger() {
 	// Open or create the log file
 	logFileMu.Lock()
 	if logWriter == nil {
-		// Ensure directory exists (root-only: the log can contain plaintext
-		// secrets such as PASSWORD= and command payloads).
-		logDir := filepath.Dir(logFilePath)
-		if err := os.MkdirAll(logDir, 0700); err != nil {
-			// Fall back to stderr if we can't create log directory
-			fmt.Fprintf(os.Stderr, "Failed to create log directory %s: %v\n", logDir, err)
-			logWriter = &reopenWriter{path: logFilePath, f: os.Stderr}
-		} else if w, err := newReopenWriter(logFilePath); err != nil {
-			// Fall back to stderr if we can't open log file
-			fmt.Fprintf(os.Stderr, "Failed to open log file %s: %v\n", logFilePath, err)
-			logWriter = &reopenWriter{path: logFilePath, f: os.Stderr}
-		} else {
-			logWriter = w
+		var quiet bool
+		logWriter, quiet = openLogWriter(logFilePath, os.Geteuid(), os.Stderr, newReopenWriter)
+		// The lines go to the terminal of an ordinary user, who wants the output
+		// of the command. Warnings and errors stay, and RUNOS_LOG_LEVEL wins.
+		if quiet && os.Getenv("RUNOS_LOG_LEVEL") == "" {
+			programLevel.Set(slog.LevelWarn)
 		}
 	}
 	w := logWriter
@@ -64,6 +60,32 @@ func initLogger() {
 	// Always use JSON handler writing to log file
 	handler := slog.NewJSONHandler(w, opts)
 	L = slog.New(handler)
+}
+
+// openLogWriter opens the log file, or falls back to standard error and says why
+// on terminal. An ordinary user (uid is not 0) may not open the file, which is
+// expected: then it prints nothing, and quiet is true.
+func openLogWriter(path string, uid int, terminal io.Writer, open func(string) (*reopenWriter, error)) (w *reopenWriter, quiet bool) {
+	fallback := &reopenWriter{path: path, f: os.Stderr}
+	// The directory is root-only: the log can contain plaintext secrets such as
+	// PASSWORD= and command payloads.
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		if uid != 0 && errors.Is(err, fs.ErrPermission) {
+			return fallback, true
+		}
+		fmt.Fprintf(terminal, "Failed to create log directory %s: %v\n", dir, err)
+		return fallback, false
+	}
+	w, err := open(path)
+	if err != nil {
+		if uid != 0 && errors.Is(err, fs.ErrPermission) {
+			return fallback, true
+		}
+		fmt.Fprintf(terminal, "Failed to open log file %s: %v\n", path, err)
+		return fallback, false
+	}
+	return w, false
 }
 
 func getLogLevel() slog.Level {

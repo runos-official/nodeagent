@@ -30,6 +30,7 @@ as the GitHub release notes, so every released version needs a section here.
 - The agent log no longer grows with every periodic pass. The line `Setting WireGuard peer` appears at INFO only for a new or changed peer, and the lines of the heartbeat and of the control plane poll moved to DEBUG. Instructions from the control plane and failures are logged as before.
 - The list of packages that asked for a reboot (`rebootTriggerPackages`) names each package once and leaves out the packages that are no longer installed. Before, it was the raw list of Ubuntu, which still names the kernels that the same update removed.
 - After a reboot the node agent sends a patch facts report within seconds of its start. Before, the first report could come 15 minutes later, and until then RunOS still showed the reboot as pending. A restart of the agent on a machine that runs longer than 15 minutes waits for its scheduled report, as before.
+- A command that an ordinary user runs without root, for example `runos version`, prints only its own output. Before, it first printed `Failed to open log file /var/log/runos.log: permission denied`, and then its log lines. Warnings and errors still show, and `RUNOS_LOG_LEVEL` brings the other lines back.
 
 ### Security
 
