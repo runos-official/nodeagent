@@ -134,6 +134,10 @@ type uuSegment struct {
 	hasOutcome bool
 	outcomeAt  time.Time
 	outcomePos int // index of the last outcome entry
+	// unclear: after an outcome came a line that the reader does not
+	// recognise. It can be the translated start of another run, so what
+	// follows is not known to belong to this one.
+	unclear bool
 }
 
 // parseUnattendedLog splits a log into entries. It returns no entry when the
@@ -217,6 +221,11 @@ func lastUnattendedRun(log string, loc *time.Location) (unattendedRun, bool, err
 			consider(unattendedRun{at: e.at, result: RunFailed}, i)
 			continue
 		}
+		if open != nil && open.unclear {
+			// No outcome counts any more, so the check below finds the line
+			// that the reader does not recognise and reports no run.
+			continue
+		}
 		if open == nil {
 			// A line before the first start line, or of an invocation that
 			// stopped before it started a run (for example a day that is not
@@ -232,6 +241,8 @@ func lastUnattendedRun(log string, loc *time.Location) (unattendedRun, bool, err
 			open.failed, open.hasOutcome, open.outcomeAt, open.outcomePos = true, true, e.at, i
 		case isSucceededMessage(e.msg):
 			open.hasOutcome, open.outcomeAt, open.outcomePos = true, e.at, i
+		case open.hasOutcome && e.level != "DEBUG" && !uuKnownMessage(e.msg, e.multiLine):
+			open.unclear = true
 		}
 	}
 	closeSegment()

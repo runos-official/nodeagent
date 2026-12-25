@@ -298,7 +298,9 @@ a warning to its log, once for each different failure text. It adds no entry to
 While a failure lasts, a later write of the flag can therefore move the
 reported onset forward. It moves back when the failure ends only when the state
 file still holds the earlier onset. A state file that the agent cannot remove
-stays, and a new flag in the same boot then gets the old onset.
+stays. The agent remembers that it is out of date and gives a new flag its own
+time. An agent that restarts before it could replace the file forgets this, and
+a new flag in the same boot then gets the old onset.
 
 ### Automatic Security Updates
 

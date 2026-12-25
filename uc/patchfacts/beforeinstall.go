@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 )
 
@@ -76,7 +77,8 @@ type beforeInstallState struct {
 // this node before the install changes it. Each `runos install` entry point
 // calls it before it fetches a command list. It reads the node with the same
 // classifier as the patch facts record and runs only rows of the command
-// table. The caller logs an error and goes on with the install.
+// table. The caller logs an error and goes on with the install. An error beside
+// BeforeInstallRecorded means that a read failed and the record says unknown.
 func RecordAutomaticUpdatesBeforeInstall(agentVersion string) (BeforeInstallOutcome, error) {
 	return New().recordBeforeInstall(PathAutomaticUpdatesBeforeInstall, priorInstallPaths, agentVersion)
 }
@@ -97,13 +99,18 @@ func (c *Collector) recordBeforeInstall(path string, prior []string, agentVersio
 		return 0, fmt.Errorf("the folder %s is a symbolic link; RunOS does not write through it", dir)
 	}
 	for _, p := range prior {
-		if _, err := c.stat(p); err == nil {
+		_, err := c.stat(p)
+		if err == nil {
 			return BeforeInstallSkippedPriorInstall, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			// The first record stays for good, so a doubt writes none.
+			return 0, fmt.Errorf("cannot tell whether an earlier RunOS install ran on this node, so nothing was recorded: %w", err)
 		}
 	}
 
 	var scratch Record
-	c.collectUnitState(&scratch)
+	_, known := c.readUnitState(&scratch)
 	body, err := json.Marshal(beforeInstallState{
 		State:        scratch.AutomaticUpdateUnitState,
 		RecordedAt:   c.now().UTC().Truncate(time.Second),
@@ -120,7 +127,12 @@ func (c *Collector) recordBeforeInstall(path string, prior []string, agentVersio
 	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
 		return 0, fmt.Errorf("%s is not a folder", dir)
 	}
-	return writeNoReplace(path, body)
+	outcome, err := writeNoReplace(path, body)
+	if err == nil && !known {
+		// The record says unknown, and the caller says why.
+		err = fmt.Errorf("the state was recorded as %s: %s", UnitStateUnknown, scratch.FieldErrors["automaticUpdateUnitState"])
+	}
+	return outcome, err
 }
 
 // writeNoReplace writes body to path atomically and never replaces a file that

@@ -76,6 +76,12 @@ type onsetStore struct {
 	remove     func(path string) error
 	warn       func(msg string, err error, args ...any)
 
+	// leftover is true when an interval ended and its state file could not be
+	// removed, so the stored onset belongs to no pending reboot. since is then
+	// the onset of the interval after it. onsetMu guards both.
+	leftover bool
+	since    time.Time
+
 	// lastWarning is the failure text of the last pass that failed, empty after
 	// a pass with no failure. onsetMu guards it.
 	lastWarning string
@@ -107,7 +113,9 @@ func (s *onsetStore) pending(flagged time.Time) time.Time {
 // ended removes the stored onset, because no reboot is pending. The caller
 // holds onsetMu.
 func (s *onsetStore) ended() {
-	s.note(s.clear())
+	err := s.clear()
+	s.leftover, s.since = err != nil, time.Time{}
+	s.note(err)
 }
 
 // keep applies the onset rule. The returned time is always usable, also with an
@@ -119,6 +127,20 @@ func (s *onsetStore) keep(flagged time.Time) (time.Time, error) {
 	bootID, err := s.bootID()
 	if err != nil {
 		return flagged, err
+	}
+
+	if s.leftover {
+		// The stored onset is from an interval that ended. Replace it, and
+		// keep the onset in memory until the file takes it.
+		if s.since.IsZero() || flagged.Before(s.since) {
+			s.since = flagged
+		}
+		onset := s.since
+		if err := s.save(onset, bootID); err != nil {
+			return onset, err
+		}
+		s.leftover, s.since = false, time.Time{}
+		return onset, nil
 	}
 
 	stored, storedBootID, err := s.load()
