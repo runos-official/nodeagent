@@ -199,3 +199,33 @@ func TestRunPackagesReportsALockTimeoutOnTheInstall(t *testing.T) {
 		t.Errorf("result = %+v, want lock-timeout and held", got)
 	}
 }
+
+// FCR 3037: a timeout of the final hold has the same reason. The package moved,
+// and the report says that it is not held.
+func TestRunPackagesReportsALockTimeoutOnTheFinalHold(t *testing.T) {
+	for name, installErr := range map[string]error{"after a move": nil, "after a failed install": errors.New("E: broken")} {
+		t.Run(name, func(t *testing.T) {
+			runner := newFakePackageRunner()
+			runner.installed["containerd"] = "1.7.24-1ubuntu1"
+			runner.candidate["containerd"] = "1.7.24-1ubuntu2"
+			runner.held["containerd"] = true
+			runner.fail["hold:containerd"] = lockTimeout()
+			if installErr != nil {
+				runner.fail["install:containerd"] = installErr
+			}
+
+			report, err := runPackages(runner, []string{"containerd"}, false)
+			if !errors.Is(err, commons.ErrPackageLockTimeout) || report.Status != statusFailed {
+				t.Errorf("err %v, status %q; want the lock timeout and failed", err, report.Status)
+			}
+			want := reasonLockTimeout
+			if installErr != nil {
+				want = reasonInstallFailed // the earlier reason stays
+			}
+			got := report.Packages[0]
+			if got.Reason != want || got.Moved != (installErr == nil) || got.HeldAfter {
+				t.Errorf("result = %+v, want reason %s, not held", got, want)
+			}
+		})
+	}
+}

@@ -289,6 +289,13 @@ func runPackage(runner packageRunner, name string, dryRun bool) (result packageR
 			return
 		}
 		if !held {
+			if errors.Is(holdErr, commons.ErrPackageLockTimeout) {
+				// An earlier reason stays: it says why the package did not move.
+				if result.Reason == "" {
+					result.Reason = reasonLockTimeout
+				}
+				runErr = errors.Join(runErr, fmt.Errorf("hold %s: %w", name, holdErr))
+			}
 			runErr = errors.Join(runErr, fmt.Errorf("package %s is not held after maintenance", name))
 		}
 	}()
