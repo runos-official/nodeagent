@@ -57,6 +57,10 @@ While an install runs, the node refuses to turn automatic security updates on,
 and a second install is refused. After an install that did not complete, the
 node keeps refusing until 'runos install' or 'runos install k8s' succeeds.
 
+A node that is already part of a cluster is not installed again, because that
+would erase the cluster data on it. 'runos install wireguard' still works
+there. An install that failed before the node became ready can be repeated.
+
 For installer scripts and cloud-init, pass --quiet (alias --no-progress) to
 suppress the step banners. The live progress bar already collapses to plain
 log lines automatically when stdout is not a terminal.`,

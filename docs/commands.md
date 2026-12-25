@@ -123,6 +123,8 @@ sudo runos install
 
 **While it runs:** The node refuses to turn automatic security updates on, and a second install is refused. After an install that did not complete, the node keeps refusing until `runos install` or `runos install k8s` succeeds. See "During a node install" in `docs/maintenance.md`.
 
+**On a node that is already part of a cluster:** `runos install` and `runos install k8s` refuse, because a new install would erase the cluster data on the node. To repair the VPN only, run `sudo runos install wireguard`. To install the node again on purpose, delete it in RunOS first, then use a new join command. An install that failed before the node became ready can be repeated.
+
 **Prerequisites:** Node must be registered first.
 
 ---

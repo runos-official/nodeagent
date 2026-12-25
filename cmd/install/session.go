@@ -8,6 +8,7 @@ import (
 
 	"github.com/runos-official/nodeagent/agentstream"
 	"github.com/runos-official/nodeagent/backend"
+	"github.com/runos-official/nodeagent/k8s"
 	"github.com/runos-official/nodeagent/roslog"
 	"github.com/runos-official/nodeagent/uc/autosecurity"
 	"github.com/runos-official/nodeagent/uc/install"
@@ -43,6 +44,13 @@ var errRecordStart = errors.New("cannot record on this node that the install sta
 
 const recordStartRemedy = "fix the cause above, then run 'sudo runos install' again"
 
+// alreadyInstalledText is the refusal on a node that has Kubernetes files. The
+// last sentence is for files that a delete left behind.
+const alreadyInstalledText = "this node is already part of a cluster, so RunOS does not install it again: that would erase the cluster data on it. " +
+	"To repair the VPN only, run `sudo runos install wireguard`. " +
+	"To install it again on purpose, delete the node in RunOS first, then use a new join command. " +
+	"If /etc/kubernetes/kubelet.conf or /etc/kubernetes/admin.conf is still there after the delete, run `sudo runos uninstall` before the join command"
+
 // entryPoint is one install command.
 type entryPoint struct {
 	// command is what the operator typed.
@@ -71,6 +79,12 @@ func runEntryPoint(e entryPoint) error {
 	// Deferred calls run last first: the report trigger is written while the
 	// running fact still holds, and the daemon reports when the fact ends.
 	defer session.End()
+	if e.completesNode {
+		// Before the first step, so a refusal changes nothing on the node.
+		if err := refuseInstalledNode(); err != nil {
+			return roslog.Fail("Start the install", err.Error(), "")
+		}
+	}
 	defer markPatchFacts()
 	recordStateBeforeInstall()
 
@@ -84,13 +98,16 @@ func runEntryPoint(e entryPoint) error {
 		return nil
 	}
 	if err := e.run(beforeCommands); err != nil {
+		if _, installed := install.AlreadyInstalled(err); installed {
+			endMarkOfRunningNode(session)
+		}
 		return err
 	}
 	if e.completesNode {
 		if err := session.Complete(); err != nil {
 			return roslog.Fail("Record the completed install",
-				err.Error()+"; RunOS keeps automatic security updates off until an install records its completion",
-				"fix the cause above, then run 'sudo runos install' again")
+				"the install succeeded, so do not run it again, but its mark is still there: "+err.Error()+"; RunOS keeps automatic security updates off until the mark is gone",
+				fmt.Sprintf("fix the cause above, then remove the mark: sudo rm %s", installStore.IncompletePath))
 		}
 	}
 	if e.completed != nil {
@@ -99,9 +116,47 @@ func runEntryPoint(e entryPoint) error {
 	return nil
 }
 
+// refuseInstalledNode refuses an install on a node that is part of a cluster:
+// the install would run `kubeadm reset` and remove the etcd data. Kubernetes
+// files without the mark of an incomplete install say that the node is
+// installed. With the mark, an earlier install failed. Only Nodeward knows
+// whether the node was ready after that, so Nodeward decides then.
+func refuseInstalledNode() error {
+	if !k8s.KubernetesFilesPresent() {
+		return nil
+	}
+	state, err := installStore.Read()
+	if err != nil {
+		return fmt.Errorf("this node has Kubernetes files, and the agent cannot read whether an earlier install failed, so it changes nothing: %w", err)
+	}
+	if state.Incomplete {
+		return nil
+	}
+	return errors.New(alreadyInstalledText)
+}
+
+// endMarkOfRunningNode removes the mark of an incomplete install after Nodeward
+// said that the node was ready once. No later install can end the mark, and it
+// would keep automatic security updates off for good. A node without Kubernetes
+// files keeps it, because that node is not complete.
+func endMarkOfRunningNode(session *installstate.Session) {
+	if !k8s.KubernetesFilesPresent() {
+		return
+	}
+	if err := session.Complete(); err != nil {
+		roslog.InstallWarning("The mark of an incomplete install is still on this node, so RunOS keeps automatic security updates off: " + err.Error())
+	}
+}
+
 // stepFailed reports the failure of one install step. A step that could not
-// record its start has its own remedy: the step itself never ran.
+// record its start has its own remedy: the step itself never ran. The refusal of
+// Nodeward for an installed node says itself what to do, and its next step is
+// not to run the install again.
 func stepFailed(step string, err error, remedy string) error {
+	if reason, installed := install.AlreadyInstalled(err); installed {
+		_ = roslog.Fail(step, reason, "")
+		return roslog.AlreadyReported(err)
+	}
 	if errors.Is(err, errRecordStart) {
 		remedy = recordStartRemedy
 	}

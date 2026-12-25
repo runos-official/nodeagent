@@ -2,6 +2,7 @@ package install
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -46,6 +47,26 @@ func isWaitForControlPlane(err error) (string, bool) {
 		return "", false
 	}
 	return strings.TrimPrefix(st.Message(), waitForControlPlanePrefix), true
+}
+
+// alreadyInstalledPrefix pairs with codes.FailedPrecondition to mean "this node was ready once, so
+// it gets no install commands again". Nodeward's copy is in grpc/l2sec/install_refusal.go, and the
+// two must stay identical.
+const alreadyInstalledPrefix = "NODE_ALREADY_INSTALLED: "
+
+// AlreadyInstalled recognises that answer in err, or in an error that err wraps, and returns the
+// reason of Nodeward without the prefix.
+func AlreadyInstalled(err error) (string, bool) {
+	var answer interface{ GRPCStatus() *status.Status }
+	if !errors.As(err, &answer) {
+		return "", false
+	}
+	st := answer.GRPCStatus()
+	reason, found := strings.CutPrefix(st.Message(), alreadyInstalledPrefix)
+	if !found || st.Code() != codes.FailedPrecondition {
+		return "", false
+	}
+	return reason, true
 }
 
 // isTransientFetchError reports whether a GetInstallCommands error is worth another attempt: the
@@ -218,6 +239,12 @@ func fetchInstallCommands(fetch func() (*pb.InstallCommandList, error), retry *c
 			sleep(waitForControlPlanePoll)
 			attempt-- // a wait is not a retry
 			continue
+		}
+
+		// The node runs in its cluster. INSTALL_ERROR would replace the status of a running node.
+		if reason, installed := AlreadyInstalled(err); installed {
+			roslog.W("Nodeward gives no install commands to a node that was ready once", nil, "reason", reason)
+			return nil, fmt.Errorf("Nodeward refused the install commands for this node: %w", err)
 		}
 
 		// Non-retryable error or max retries exceeded. Return a contextual error

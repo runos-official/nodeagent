@@ -213,8 +213,8 @@ df -h /var/log
    # Check WireGuard version
    wg --version
 
-   # If not installed, reinstall
-   sudo runos install
+   # If not installed, install the VPN part again. It keeps Kubernetes as it is
+   sudo runos install wireguard
    ```
 
 6. **Check kernel module**

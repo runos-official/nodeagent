@@ -267,7 +267,7 @@ func (n *Node) installGate(enabled bool) (string, string) {
 	case state.Running:
 		return ResultFailed, failed(ReasonNodeInstallIncomplete, "a node install runs on this node now; nothing changed. Wait for the install to end; RunOS then sends the setting again.")
 	case state.Incomplete:
-		return ResultFailed, failed(ReasonNodeInstallIncomplete, `the last node install on this node did not complete; nothing changed. Run "sudo runos install" again.`)
+		return ResultFailed, failed(ReasonNodeInstallIncomplete, `the last node install on this node did not complete; nothing changed. If this node never became ready in RunOS, run "sudo runos install" again. If it runs in its cluster, run "sudo runos install k8s": RunOS then does not install Kubernetes again, and it ends this state.`)
 	}
 	installed := false
 	for _, path := range []string{kubeletKubeconfig, adminKubeconfig} {

@@ -63,7 +63,7 @@ var installRefusals = []installRefusal{
 		[]string{"a node install runs on this node now", "Wait for the install to end"}},
 	{"the last install did not complete",
 		func(f *fakeNode) { f.install = installstate.State{Incomplete: true} },
-		[]string{"did not complete", `Run "sudo runos install" again`}},
+		[]string{"did not complete", `If this node never became ready in RunOS, run "sudo runos install" again`, `If it runs in its cluster, run "sudo runos install k8s"`, "does not install Kubernetes again"}},
 	{"no Kubernetes install",
 		func(f *fakeNode) { delete(f.files, kubeletKubeconfig) },
 		[]string{"no Kubernetes install", `"sudo runos install"`, `"sudo runos install k8s"`}},

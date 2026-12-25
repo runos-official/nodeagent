@@ -348,7 +348,7 @@ knows these facts about the node:
 | Fact | How the agent knows it | It ends when |
 |---|---|---|
 | An install process runs now | `runos install`, `runos install wireguard` or `runos install k8s` holds a file lock on `/run/runos/node-install.lock` | The process ends or dies. A reboot ends it too. |
-| The last install did not complete | The file `/var/lib/runos/node-install-incomplete.json` exists. `runos install` and `runos install k8s` write it before their first command | A later `runos install` or `runos install k8s` succeeds. A failed install, a killed install and a reboot keep it. `runos uninstall` removes it once `/etc/kubernetes/kubelet.conf` and `/etc/kubernetes/admin.conf` are gone; while one of them remains after a failed wipe, the file stays. |
+| The last install did not complete | The file `/var/lib/runos/node-install-incomplete.json` exists. `runos install` and `runos install k8s` write it before their first command | A later `runos install` or `runos install k8s` succeeds, or RunOS refuses it because the node was ready once. A failed install, a killed install and a reboot keep it. `runos uninstall` removes it once `/etc/kubernetes/kubelet.conf` and `/etc/kubernetes/admin.conf` are gone; while one of them remains after a failed wipe, the file stays. |
 | The node has no Kubernetes install | Neither `/etc/kubernetes/kubelet.conf` nor `/etc/kubernetes/admin.conf` exists | A Kubernetes install writes one of the files. |
 
 `runos install wireguard` writes no incomplete file: it neither completes an
@@ -361,7 +361,7 @@ reason code `node_install_incomplete`, and the sentence names the next step:
 | Condition | Reason | Next step |
 |---|---|---|
 | An install runs | `node_install_incomplete: a node install runs on this node now; nothing changed. Wait for the install to end; RunOS then sends the setting again.` | Wait for the install to end. |
-| The last install did not complete | `node_install_incomplete: the last node install on this node did not complete; nothing changed. Run "sudo runos install" again.` | Run `sudo runos install` again. |
+| The last install did not complete | `node_install_incomplete: the last node install on this node did not complete; nothing changed. If this node never became ready in RunOS, run "sudo runos install" again. If it runs in its cluster, run "sudo runos install k8s": RunOS then does not install Kubernetes again, and it ends this state.` | On a node that never became ready, run `sudo runos install` again. On a node that runs in its cluster, run `sudo runos install k8s`. RunOS refuses to install Kubernetes there again, and the refusal ends this state. Do not run `sudo runos install` there: it sets up the VPN again first, which interrupts it. |
 | No Kubernetes install | `node_install_incomplete: this node has no Kubernetes install yet; nothing changed. Run "sudo runos install" (or "sudo runos install k8s" after the WireGuard phase).` | Run `sudo runos install`, or `sudo runos install k8s` after the WireGuard phase. |
 
 When the agent cannot read a fact, "on" changes nothing and answers

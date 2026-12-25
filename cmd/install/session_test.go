@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/runos-official/nodeagent/k8s"
 	"github.com/runos-official/nodeagent/uc/autosecurity"
 	"github.com/runos-official/nodeagent/uc/installstate"
 	"github.com/runos-official/nodeagent/uc/patchfacts"
@@ -50,10 +51,13 @@ func newStubInstall(t *testing.T) *stubInstall {
 	}
 	oldVpn, oldSync, oldK8s, oldDone, oldMark := installVpn, forceVpnSync, installK8s, recordCompletion, markPatchFacts
 	oldStore, oldLock, oldBound, oldRecord := installStore, applyLockPath, applyWaitBound, recordBeforeInstall
+	oldStat := k8s.StatPath
 	t.Cleanup(func() {
 		installVpn, forceVpnSync, installK8s, recordCompletion, markPatchFacts = oldVpn, oldSync, oldK8s, oldDone, oldMark
 		installStore, applyLockPath, applyWaitBound, recordBeforeInstall = oldStore, oldLock, oldBound, oldRecord
+		k8s.StatPath = oldStat
 	})
+	kubernetesFiles(false)
 	step := func(name string) func(func() error) error {
 		return func(before func() error) error {
 			if err := s.fetchFails[name]; err != nil {

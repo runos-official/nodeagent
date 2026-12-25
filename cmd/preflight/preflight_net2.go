@@ -414,8 +414,11 @@ func nwGatherEndpointFacts() (nwEndpoint, bool) {
 // instruction. Confirmed on hardware 2026-08-23: WireGuard peered over the LAN
 // address only after BOTH lab nodes held a membership in one network.
 //
-// THE RECOVERY PATH IS `sudo runos install`, NOT THE INSTALLER SCRIPT. An
-// earlier draft told the operator to re-run the installer, which cannot work on
+// THE RECOVERY PATH OF A FAILED INSTALL IS `sudo runos install`, NOT THE INSTALLER SCRIPT. A node
+// that is part of the cluster is never installed again, because that would erase its cluster data. It
+// needs at most `sudo runos install wireguard`.
+//
+// An earlier draft told the operator to re-run the installer, which cannot work on
 // a node that has already registered: the registration token inside it is
 // single-use (nodeward/persist/rtoken/special.go:15 stamps spent_at and
 // find_by.go:11 then skips it) and lasts 20 minutes (add.go:22), so register
@@ -463,8 +466,10 @@ func checkNATEndpointCollision() error {
 		"     Each join takes effect at once: the control plane re-sends the peer list to the whole cluster, so no agent restart and no manual VPN sync is needed.\n"+
 		"  4. AFTER registration as well, and it needs the nid from step 2. Add this ONLY if the node has NO inbound path at all, because it also REMOVES the node from the cluster public DNS record:\n"+
 		"       runos nodes ingress <nid> --cid <cid> --no-public-ingress\n"+
-		"  5. ONLY IF this install has already gone past this check. THE INSTALLER DOES NOT WAIT for you: it runs register, and then the Kubernetes install, straight after this warning. Steps 1 to 3 still work on a node that is already installed. Do them for EVERY node behind this NAT first. Then, if this node already ran the Kubernetes join over the colliding endpoint or failed there, redo the install on THIS node. It runs only after register, because it needs the certificates register wrote:\n"+
+		"  5. ONLY IF the install FAILED after this check. THE INSTALLER DOES NOT WAIT for you: it runs register, and then the Kubernetes install, straight after this warning. Steps 1 to 3 still work on a node that is already installed. Do them for EVERY node behind this NAT first. Then redo the failed install on THIS node. It runs only after register, because it needs the certificates register wrote:\n"+
 		"       sudo runos install                                                        # redoes WireGuard, VPN sync and the Kubernetes join\n"+
+		"     Do NOT install a node again that is already part of the cluster: that would erase its cluster data, so RunOS refuses it. Its tunnels use the new addresses after step 3. To redo only the VPN part there:\n"+
+		"       sudo runos install wireguard\n"+
 		"     Do NOT re-run the installer script on a node that has already registered. Its registration token is single-use and lasts about 20 minutes, so register fails and the run stops before the install.\n"+
 		"     Do NOT generate a new join command to get past that. A new join command mints a NEW nid. Your step 3 membership stays on the OLD nid, so the collision comes back while every command still reports success.\n\n"+
 		"Proven on a two-node nested cluster 2026-08-18 and again 2026-08-19 (goal 28), and again on two lab nodes 2026-08-23: WireGuard peered over the LAN address only after BOTH nodes had registered and joined ONE network at their LAN addresses. Otherwise give each node a distinct routable IP, or a distinct inbound UDP 51820 port-forward per node.\n"+

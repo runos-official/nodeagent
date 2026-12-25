@@ -288,6 +288,13 @@ func TestNatCollisionWarningSaysTheInstallerDoesNotWait(t *testing.T) {
 	if !strings.Contains(msg, "sudo runos install") {
 		t.Errorf("want the warning to give a recovery command that runs on this node, got:\n%s", msg)
 	}
+	// A node of a cluster is not installed again: that would erase what it holds. Such a node needs
+	// at most the VPN part.
+	for _, want := range []string{"ONLY IF the install FAILED", "Do NOT install a node again that is already part of the cluster", "sudo runos install wireguard"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("want the warning to say %q, got:\n%s", want, msg)
+		}
+	}
 	if strings.Contains(msg, "re-run the installer on this node") {
 		t.Errorf("re-running the installer fails on a registered node (spent token) and must not be the advice, got:\n%s", msg)
 	}
