@@ -373,7 +373,9 @@ install fails before its first command and says to run it again. Only one
 install runs at a time: a second one fails before its first command.
 
 While an install process runs, the agent sends no patch facts report. It sends
-one when the process ends, after a success or a failure.
+one when the process ends, after a success or a failure. It also sends one when
+it starts within 15 minutes after a boot, so a reboot shows without a wait for
+the next scheduled report.
 
 **Neither direction** changes a file that Ubuntu owns. **Neither direction
 changes anything while an automatic install runs** in

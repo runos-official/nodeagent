@@ -7,6 +7,8 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -154,6 +156,9 @@ type patchFactsReporter struct {
 	// middle of an install (finding 439). watchInstall sends the report when
 	// the process ends.
 	installRunning func() (bool, error)
+
+	// uptime reports how long ago the machine booted; nil means unknown.
+	uptime func() (time.Duration, error)
 
 	// hold keeps what an install held back.
 	hold struct {
@@ -463,7 +468,45 @@ func newNodePatchFactsReporter() *patchFactsReporter {
 		time.After,
 	)
 	reporter.installRunning = installstate.System().Running
+	reporter.uptime = readUptime
 	return reporter
+}
+
+func readUptime() (time.Duration, error) {
+	content, err := os.ReadFile("/proc/uptime")
+	if err != nil {
+		return 0, err
+	}
+	return parseUptime(content)
+}
+
+// parseUptime reads the first field of /proc/uptime, the seconds since the boot.
+func parseUptime(content []byte) (time.Duration, error) {
+	first, _, _ := strings.Cut(strings.TrimSpace(string(content)), " ")
+	seconds, err := strconv.ParseFloat(first, 64)
+	if err != nil || !(seconds >= 0) {
+		return 0, fmt.Errorf("/proc/uptime starts with %q, which is no number of seconds", first)
+	}
+	return time.Duration(seconds * float64(time.Second)), nil
+}
+
+// reportAfterBoot asks for one report at the agent start when the machine
+// booted a short time ago. The first scheduled pass can be a whole interval
+// away, and until then the last report before the boot stands, which can say
+// that a reboot is pending. An agent that restarts on a running machine waits
+// for its pass, so an update of the agent on many nodes stays spread out.
+func (r *patchFactsReporter) reportAfterBoot() {
+	if r.uptime == nil {
+		return
+	}
+	up, err := r.uptime()
+	if err != nil {
+		roslog.W("Cannot read the uptime; the first node patch facts report waits for its scheduled pass", err)
+		return
+	}
+	if up < NodePatchFactsInterval {
+		r.triggerInBackground(patchfacts.Options{})
+	}
 }
 
 // StartNodePatchFactsReporter starts the reporter, the install watcher, the
@@ -499,6 +542,7 @@ func startPatchFactsReporter(ctx context.Context, reporter *patchFactsReporter, 
 			reporter.watchInstall(ctx, ticker.C)
 		}()
 
+		reporter.reportAfterBoot()
 		if err := consumePatchFactsInstallTriggers(marker, ownerUID, reporter); err != nil {
 			roslog.E("Could not consume the node patch facts install trigger", err)
 		}
