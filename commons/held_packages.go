@@ -44,6 +44,10 @@ type RunosPackage struct {
 // Eight specifications are rows in this table. Kubernetes installs a ninth row,
 // kubernetes-cni, as a dependency. The tenth row, wireguard, is absent.
 //
+// containerd installs runc as a dependency. runc is no command specification and
+// no row, so RunOS does not hold it. RunOS excludes it from automatic installs,
+// and a maintenance run moves it only when the package list names it.
+//
 // The other 20 command specifications are deliberately not in this table:
 // apt-transport-https, ca-certificates, curl, gpg, etcd-client, jq, htop,
 // net-tools, tcpdump, mtr-tiny, dnsutils, iotop, nethogs, ncdu, strace, lsof,

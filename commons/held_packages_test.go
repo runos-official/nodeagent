@@ -227,6 +227,7 @@ func TestRunosPackagesDeclarationIsConsistent(t *testing.T) {
 // read by a human. The Nodeward install command builder has 28 unique apt
 // package specifications. Eight specifications are rows below, and 20 are not.
 // Kubernetes installs kubernetes-cni as the ninth row. Wireguard is absent.
+// containerd installs runc as a dependency, and runc is not a row.
 func TestRunosPackagesSetIsPinned(t *testing.T) {
 	want := []string{
 		"kubelet", "kubeadm", "kubectl",
