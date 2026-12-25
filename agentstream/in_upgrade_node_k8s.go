@@ -127,6 +127,9 @@ func upgradeNodeK8s(instruction *pb.ToNodeAgent, progress *ProgressTagger, deliv
 		deliver(reply)
 		return nil, nil
 	}
+	// The run starts here. A folder that the holder before it wrote during the
+	// wait is not of this run.
+	run.start = upgradeNow()
 	// The first deferred function, so it runs after every other one: the final
 	// write of the record, then the reply, then the lock. After a panic there is
 	// no reply, the record stays at running, and only the lock is released.

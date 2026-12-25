@@ -76,7 +76,7 @@ func TestUpgradeRefusesAControlPlaneWithoutItsAPIServerManifest(t *testing.T) {
 			if strings.Contains(got.Message, filepath.Dir(backup)) {
 				t.Errorf("the message names a backup of an unknown version: %s", got.Message)
 			}
-			if kept := string(readFile(t, rec.snapshotFile())); kept != "snapshot of the first attempt" {
+			if kept := string(readFile(t, rec.snapshotFile())); kept != etcdFile("snapshot of the first attempt") {
 				t.Errorf("the snapshot changed to %q", kept)
 			}
 		})

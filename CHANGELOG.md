@@ -36,6 +36,7 @@ as the GitHub release notes, so every released version needs a section here.
 - `runos install` records once how automatic updates were set before it changed the node. When it cannot tell whether an earlier install ran, it now writes no record, because the first record stays for good. When it cannot read the state, the log says so. An unattended-upgrades log that holds an unknown line after an outcome is no longer read as a finished run. A new reboot request gets its own time when the state file of the earlier one could not be removed.
 - An `apt-get` that fails for another reason than a held lock, for example a missing right on the lock file, is no longer reported as a lock that another process holds.
 - `runos maintenance packages` reports `lock-timeout` also when the final hold of the packages could not get the lock. Before, it gave no reason.
+- A Kubernetes upgrade keeps an etcd snapshot only when the file has the checksum that etcd writes at its end. Before, a snapshot that was cut off could pass. The reply of a failed upgrade no longer names the kubeadm backup folder of another upgrade that it waited for.
 
 ### Security
 

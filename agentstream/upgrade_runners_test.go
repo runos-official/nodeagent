@@ -1,6 +1,7 @@
 package agentstream
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -78,7 +79,7 @@ func installUpgradeRecorder(r *upgradeRecorder) {
 			for i, a := range args {
 				if a == "save" && i+1 < len(args) {
 					r.saves++
-					if werr := os.WriteFile(args[i+1], []byte(fmt.Sprintf("etcd snapshot %d", r.saves)), 0o600); werr != nil {
+					if werr := os.WriteFile(args[i+1], []byte(etcdFile(fmt.Sprintf("etcd snapshot %d", r.saves))), 0o600); werr != nil {
 						return werr.Error(), werr
 					}
 				}
@@ -123,6 +124,14 @@ func installUpgradeRecorder(r *upgradeRecorder) {
 	upgradeEtcdManifest = filepath.Join(r.root, "etc/kubernetes/manifests/etcd.yaml")
 	upgradeOutcomeDir = filepath.Join(r.root, "var/lib/runos/k8s-upgrade")
 	upgradeLockPath = filepath.Join(r.root, "run/runos/k8s-upgrade.lock")
+}
+
+// etcdFile gives a snapshot file with content as its database: whole pages, and
+// their SHA-256 at the end, as etcd writes it.
+func etcdFile(content string) string {
+	db := content + strings.Repeat("\x00", (512-len(content)%512)%512)
+	sum := sha256.Sum256([]byte(db))
+	return db + string(sum[:])
 }
 
 // prepareUpgradeRoot creates the node files of the recorder: the static pod

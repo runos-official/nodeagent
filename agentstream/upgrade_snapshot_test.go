@@ -86,7 +86,7 @@ func seedSnapshot(t *testing.T, rec *upgradeRecorder, facts preUpgradeFacts, con
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(rec.snapshotFile(), []byte(content), 0o600); err != nil {
+	if err := os.WriteFile(rec.snapshotFile(), []byte(etcdFile(content)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := json.Marshal(facts)
@@ -183,7 +183,7 @@ func TestUpgradeSnapshotFailureStopsWithNothingChanged(t *testing.T) {
 				t.Errorf("the run went on after the failure; last command %q, want %q; commands:\n%s",
 					last, tc.last, strings.Join(rec.commands, "\n"))
 			}
-			if b := readFile(t, rec.snapshotFile()); string(b) != "earlier snapshot" {
+			if b := readFile(t, rec.snapshotFile()); string(b) != etcdFile("earlier snapshot") {
 				t.Errorf("the earlier snapshot changed: %q", b)
 			}
 			if b := readFile(t, rec.factsFile()); !bytes.Equal(b, factsBefore) {
@@ -765,7 +765,7 @@ func TestUpgradeKeptSnapshotThatFailsItsCheckStops(t *testing.T) {
 					t.Errorf("%q ran after a failed kept snapshot check", c)
 				}
 			}
-			if b := readFile(t, rec.snapshotFile()); string(b) != "first attempt" {
+			if b := readFile(t, rec.snapshotFile()); string(b) != etcdFile("first attempt") {
 				t.Errorf("the kept snapshot changed: %q", b)
 			}
 			if b := readFile(t, rec.factsFile()); !bytes.Equal(b, factsBefore) {
@@ -970,7 +970,7 @@ func TestUpgradeSnapshotClearsStagingFilesOfAKilledSave(t *testing.T) {
 		if _, err := os.Stat(partFile(rec)); !os.IsNotExist(err) {
 			t.Errorf("the staging file of the killed save stayed: %v", err)
 		}
-		if b := readFile(t, rec.snapshotFile()); string(b) != "earlier snapshot" {
+		if b := readFile(t, rec.snapshotFile()); string(b) != etcdFile("earlier snapshot") {
 			t.Errorf("the published snapshot changed: %q", b)
 		}
 		if b := readFile(t, rec.factsFile()); !bytes.Equal(b, factsBefore) {
@@ -1013,7 +1013,7 @@ func TestUpgradeSnapshotClearsStagingFilesOfAKilledSave(t *testing.T) {
 		if !got.Success || got.PreUpgradeSnapshot == nil || !got.PreUpgradeSnapshot.Retained {
 			t.Fatalf("result = %+v, want a kept snapshot", got)
 		}
-		if b := readFile(t, rec.snapshotFile()); string(b) != "first attempt" {
+		if b := readFile(t, rec.snapshotFile()); string(b) != etcdFile("first attempt") {
 			t.Errorf("the kept snapshot changed: %q", b)
 		}
 	})
@@ -1037,10 +1037,13 @@ func TestUpgradeSnapshotEtcdctlRunsWithAPI3(t *testing.T) {
 				"echo \"${ETCDCTL_API-unset}|${RUNOS_TEST_MARK-missing}|$*\" >> " + logFile + "\n" +
 				"case \" $* \" in\n" +
 				"  *\" endpoint status \"*) echo '" + fakeEndpointStatus + "';;\n" +
-				"  *\" snapshot save \"*) for a; do last=$a; done; printf 'etcd snapshot' > \"$last\"; echo saved;;\n" +
+				"  *\" snapshot save \"*) for a; do last=$a; done; cp " + filepath.Join(bin, "saved.db") + " \"$last\"; echo saved;;\n" +
 				"  *\" snapshot status \"*) echo '" + fakeSnapshotStatus + "';;\n" +
 				"  *) exit 3;;\n" +
 				"esac\n"
+			if err := os.WriteFile(filepath.Join(bin, "saved.db"), []byte(etcdFile("etcd snapshot")), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.WriteFile(filepath.Join(bin, "etcdctl"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}

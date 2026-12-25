@@ -1,9 +1,12 @@
 package agentstream
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -249,6 +252,38 @@ func readSnapshotStatus(path string) (etcdSnapshotStatus, error) {
 	return parseEtcdSnapshotStatus(out)
 }
 
+// checkSnapshotFile checks the SHA-256 that etcd writes after the database in a
+// snapshot file. The status read does not check it, and a restore refuses a
+// file on which it differs.
+func checkSnapshotFile(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	// The database has whole pages, so the rest is the checksum (etcd
+	// etcdutl/snapshot/v3_snapshot.go uses the same rule).
+	if info.Size()%512 != sha256.Size {
+		return fmt.Errorf("the file has %d bytes and no checksum at its end", info.Size())
+	}
+	h := sha256.New()
+	if _, err := io.CopyN(h, f, info.Size()-sha256.Size); err != nil {
+		return err
+	}
+	want := make([]byte, sha256.Size)
+	if _, err := io.ReadFull(f, want); err != nil {
+		return err
+	}
+	if !bytes.Equal(h.Sum(nil), want) {
+		return errors.New("the content does not match the checksum in the file")
+	}
+	return nil
+}
+
 // readPreUpgradeFacts returns nil when no facts file exists. A file that
 // exists and cannot be read or parsed is an error (decision D3).
 func readPreUpgradeFacts(path string) (*preUpgradeFacts, error) {
@@ -413,6 +448,9 @@ func (r *upgradeRun) keepSnapshot(dbPath string, facts preUpgradeFacts) error {
 			"facts hash %s revision %d keys %d size %d", dbPath, st.Hash, st.Revision, st.TotalKey, st.TotalSize,
 			facts.Hash, facts.Revision, facts.TotalKey, facts.SizeBytes)
 	}
+	if err := checkSnapshotFile(dbPath); err != nil {
+		return fmt.Errorf("the kept snapshot %s is damaged, so etcd cannot restore it: %v", dbPath, err)
+	}
 	r.facts = &facts
 	r.snapshot = facts.snapshot(dbPath, true)
 	return nil
@@ -479,6 +517,10 @@ func (r *upgradeRun) replaceSnapshot(dbPath, factsPath, target string) error {
 		discard()
 		return fmt.Errorf("the new snapshot does not verify: %d keys at revision %d, the member was at revision %d",
 			st.TotalKey, st.Revision, member.revision)
+	}
+	if err := checkSnapshotFile(newPath); err != nil {
+		discard()
+		return fmt.Errorf("the new snapshot does not verify: %v", err)
 	}
 
 	facts := preUpgradeFacts{
