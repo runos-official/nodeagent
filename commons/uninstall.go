@@ -569,6 +569,11 @@ func Uninstall(full bool) error {
 	step("rm -f /etc/systemd/system/runos.service || true")
 	if full {
 		step("timeout 30 systemctl stop runos || true")
+		// Again, now that the agent is down: an upgrade that still ran could
+		// write its record after the first wipe.
+		for _, s := range upgradeDataWipeSteps() {
+			critical(s.label, s.command)
+		}
 		step("systemctl daemon-reload || true")
 		// Clear the node's RunOS identity: /etc/runos holds config.yaml (the NID)
 		// plus the mTLS client cert + CA. The contract above ("when full is true it
