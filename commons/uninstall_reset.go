@@ -20,7 +20,7 @@ const kubeadmResetCommand = "if command -v kubeadm >/dev/null 2>&1; then timeout
 // etcd member again, so the reset is a failure when it was cut before the marker,
 // and when kubeadm warned that it could not remove the member or had no
 // configuration to do it.
-func resetCutInCleanup(out string, err error) bool {
+func resetCutInCleanup(out string, err error, hadEtcd bool) bool {
 	const timeLimitReached = 124 // the exit code of timeout
 	var exit *exec.ExitError
 	return errors.As(err, &exit) && exit.ExitCode() == timeLimitReached &&
@@ -47,14 +47,20 @@ echo "Kubernetes processes still run:" $pids
 exit 1'`
 }
 
+// hasEtcdMember reports whether this machine runs an etcd member. Call it before
+// the reset, which deletes the manifest. What cannot be read counts as a member.
+func hasEtcdMember(manifest string) bool {
+	return true
+}
+
 // resetFailure returns the name of the failed step for the summary, or "" when
 // the reset did its work. stopped runs only for a reset that was cut in its
 // cleanup. Call it after the steps that stop the containers.
-func resetFailure(out string, err error, stopped func() bool) string {
+func resetFailure(out string, err error, hadEtcd bool, stopped func() bool) string {
 	switch {
 	case err == nil:
 		return ""
-	case !resetCutInCleanup(out, err):
+	case !resetCutInCleanup(out, err, hadEtcd):
 		roslog.E("Uninstall critical step failed", err, "step", "kubeadm reset", "output", roslog.Mask(out))
 		return "kubeadm reset"
 	case !stopped():

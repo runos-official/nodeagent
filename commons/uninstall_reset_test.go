@@ -20,8 +20,9 @@ func fakeProgram(t *testing.T, name, script string) {
 }
 
 const (
-	etcdLine    = "echo '[reset] Deleted contents of the etcd data directory: /var/lib/etcd'"
-	kubeletLine = "echo '[reset] Stopping the kubelet service'"
+	etcdLine     = "echo '[reset] Deleted contents of the etcd data directory: /var/lib/etcd'"
+	noConfigLine = "echo 'W1225 04:00:00.000000    4242 removeetcdmember.go:140] [reset] No kubeadm config, using etcd pod spec to get data directory' >&2"
+	kubeletLine  = "echo '[reset] Stopping the kubelet service'"
 )
 
 // Measured on a node with many pods: kubeadm reset removes them one by one and
@@ -38,7 +39,7 @@ func TestResetCutInCleanup(t *testing.T) {
 		{"cut in the cleanup, but the etcd member stayed in the cluster", `shift 3; "$@"; exit 124`,
 			"echo 'W1225 04:00:00.000000    4242 removeetcdmember.go:106] [reset] Failed to remove etcd member: timeout, please manually remove this etcd member using etcdctl' >&2; " + kubeletLine, false},
 		{"cut in the cleanup, without the configuration that the removal of the etcd member needs", `shift 3; "$@"; exit 124`,
-			"echo 'W1225 04:00:00.000000    4242 removeetcdmember.go:140] [reset] No kubeadm config, using etcd pod spec to get data directory' >&2; " + kubeletLine, false},
+			noConfigLine + "; " + etcdLine + "; " + kubeletLine, false},
 		{"another failure", `shift 3; exec "$@"`, kubeletLine + "; exit 1", false},
 		{"killed", `shift 3; "$@"; exit 137`, kubeletLine, false},
 		{"passed", `shift 3; exec "$@"`, kubeletLine, false},
@@ -47,10 +48,33 @@ func TestResetCutInCleanup(t *testing.T) {
 			fakeProgram(t, "timeout", tc.timeout)
 			fakeProgram(t, "kubeadm", tc.kubeadm)
 			out, err := exec.Command("/bin/sh", "-c", kubeadmResetCommand).CombinedOutput()
-			if got := resetCutInCleanup(string(out), err); got != tc.want {
+			if got := resetCutInCleanup(string(out), err, true); got != tc.want {
 				t.Errorf("resetCutInCleanup = %v, want %v (err %v)\n%s", got, tc.want, err, out)
 			}
 		})
+	}
+}
+
+// kubeadm has no configuration on a worker, says so on each reset there, and also
+// prints that it deleted the etcd data. Only a machine with an etcd member can
+// leave one behind.
+func TestResetCutInCleanupOnAWorker(t *testing.T) {
+	fakeProgram(t, "timeout", `shift 3; "$@"; exit 124`)
+	fakeProgram(t, "kubeadm", noConfigLine+"; "+etcdLine+"; "+kubeletLine)
+	out, err := exec.Command("/bin/sh", "-c", kubeadmResetCommand).CombinedOutput()
+	dir := t.TempDir()
+	manifest := filepath.Join(dir, "etcd.yaml")
+	if !resetCutInCleanup(string(out), err, hasEtcdMember(manifest)) {
+		t.Errorf("a worker whose cleanup was cut counts as failed\n%s", out)
+	}
+	if err := os.WriteFile(manifest, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if resetCutInCleanup(string(out), err, hasEtcdMember(manifest)) {
+		t.Error("a machine with an etcd member and no kubeadm configuration counts as clean")
+	}
+	if !hasEtcdMember(filepath.Join(manifest, "unreadable")) {
+		t.Error("a path that cannot be read counts as no etcd member")
 	}
 }
 
@@ -136,7 +160,7 @@ func TestResetFailure(t *testing.T) {
 		{"another failure", cleaning, other, stopped, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := resetFailure(tc.out, tc.err, tc.stopped); (got != "") != tc.failed {
+			if got := resetFailure(tc.out, tc.err, true, tc.stopped); (got != "") != tc.failed {
 				t.Errorf("resetFailure = %q, want a failure: %v", got, tc.failed)
 			}
 		})
@@ -155,7 +179,7 @@ func TestUninstallJudgesTheResetAfterTheContainersStopped(t *testing.T) {
 		t.Fatal("func Uninstall is not in uninstall.go")
 	}
 	last := -1
-	for _, step := range []string{"ExecuteCommandGetResponse2(kubeadmResetCommand)", "rmp -fa", "[c]ontainerd-shim", "systemctl stop containerd", "resetFailure(resetOut, resetErr,", "wipe /etc/kubernetes"} {
+	for _, step := range []string{"hasEtcdMember(", "ExecuteCommandGetResponse2(kubeadmResetCommand)", "rmp -fa", "[c]ontainerd-shim", "systemctl stop containerd", "resetFailure(resetOut, resetErr, hadEtcd,", "wipe /etc/kubernetes"} {
 		at := strings.Index(body, step)
 		if at <= last {
 			t.Errorf("%q is missing or too early in Uninstall", step)

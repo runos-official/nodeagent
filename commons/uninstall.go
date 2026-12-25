@@ -398,6 +398,7 @@ func Uninstall(full bool) error {
 	step("timeout 30 systemctl stop kubelet || true")
 	step("if command -v drbdsetup >/dev/null 2>&1; then timeout -k 5 30 drbdsetup down all || true; fi")
 	step("timeout -k 5 60 sh -c '" + kubeletLazyUnmount + "' || true")
+	hadEtcd := hasEtcdMember("/etc/kubernetes/manifests/etcd.yaml")
 	resetOut, resetErr := ExecuteCommandGetResponse2(kubeadmResetCommand)
 	// Kill the pod sandboxes and shims BEFORE containerd stops (goal 23 review, F9-a).
 	// Stopping containerd does not stop its shim children: they are reparented and keep
@@ -414,7 +415,7 @@ func Uninstall(full bool) error {
 	step("timeout 30 systemctl stop containerd || true")
 	// The verdict on the reset waits until here: its time limit is no failure when the steps
 	// above stopped everything. The wipes below prove that the folders are gone.
-	if failure := resetFailure(resetOut, resetErr, func() bool {
+	if failure := resetFailure(resetOut, resetErr, hadEtcd, func() bool {
 		return criticalStep("Kubernetes processes", kubernetesStoppedCommand("/sys/fs/cgroup"))
 	}); failure != "" {
 		failed = append(failed, failure)
