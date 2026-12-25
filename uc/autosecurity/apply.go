@@ -474,7 +474,7 @@ func (n *Node) maskAll(ctx context.Context, restore bool) error {
 		// Keep an inherited mask when the read fails. If this attempt masked
 		// the service, unmask it before restoring the other units.
 		if !restore || running || before[upgradeService].loadState != "masked" {
-			if _, uerr := n.command(rctx, "systemctl", "unmask", upgradeService); uerr != nil {
+			if uerr := n.unmaskUpgrade(rctx); uerr != nil {
 				cause = fmt.Errorf("%w; %w: the unmask of %s failed: %v", cause, errRestoreFailed, upgradeService, uerr)
 			} else {
 				recoveredUpgrade = true
@@ -496,6 +496,29 @@ func (n *Node) maskAll(ctx context.Context, restore bool) error {
 		return n.restoreUnits(before, unmask, cause)
 	}
 	return cause
+}
+
+// How often and how far apart maskAll tries to unmask a running install.
+var (
+	unmaskTries = 3
+	unmaskPause = time.Second
+)
+
+// unmaskUpgrade unmasks the upgrade service and tries again after a failure:
+// systemd can stop an install that stays masked, and a package then stays half
+// configured.
+func (n *Node) unmaskUpgrade(ctx context.Context) error {
+	for try := 1; ; try++ {
+		_, err := n.command(ctx, "systemctl", "unmask", upgradeService)
+		if err == nil || try == unmaskTries {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(unmaskPause):
+		}
+	}
 }
 
 // restoreUnits removes the new masks and restarts the timers that were active.

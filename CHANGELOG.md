@@ -37,6 +37,7 @@ as the GitHub release notes, so every released version needs a section here.
 - An `apt-get` that fails for another reason than a held lock, for example a missing right on the lock file, is no longer reported as a lock that another process holds.
 - `runos maintenance packages` reports `lock-timeout` also when the final hold of the packages could not get the lock. Before, it gave no reason.
 - A Kubernetes upgrade keeps an etcd snapshot only when the file has the checksum that etcd writes at its end. Before, a snapshot that was cut off could pass. The reply of a failed upgrade no longer names the kubeadm backup folder of another upgrade that it waited for.
+- When RunOS switches the automatic security updates while an update runs and must lift its mask from `apt-daily-upgrade.service` again, it now tries three times. Before, one passing fault left the running update masked, and systemd could stop it halfway.
 
 ### Security
 
