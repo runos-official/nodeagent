@@ -2,6 +2,7 @@ package commons
 
 import (
 	"errors"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -18,15 +19,15 @@ const kubeadmResetCommand = "if command -v kubeadm >/dev/null 2>&1; then timeout
 // removes the containers one by one, which takes minutes on a node with many
 // pods, and deletes folders. The uninstall does both itself. Nothing does the
 // etcd member again, so the reset is a failure when it was cut before the marker,
-// and when kubeadm warned that it could not remove the member or had no
-// configuration to do it.
+// when kubeadm warned that it could not remove the member, and when a machine with
+// a member had no kubeadm configuration to do it. A worker never has one.
 func resetCutInCleanup(out string, err error, hadEtcd bool) bool {
 	const timeLimitReached = 124 // the exit code of timeout
 	var exit *exec.ExitError
 	return errors.As(err, &exit) && exit.ExitCode() == timeLimitReached &&
 		strings.Contains(out, "[reset] Stopping the kubelet service") &&
 		!strings.Contains(out, "Failed to remove etcd member") &&
-		!strings.Contains(out, "No kubeadm config")
+		!(hadEtcd && strings.Contains(out, "No kubeadm config"))
 }
 
 // kubernetesStoppedCommand passes when no kubelet and no process of a pod runs.
@@ -50,7 +51,8 @@ exit 1'`
 // hasEtcdMember reports whether this machine runs an etcd member. Call it before
 // the reset, which deletes the manifest. What cannot be read counts as a member.
 func hasEtcdMember(manifest string) bool {
-	return true
+	_, err := os.Stat(manifest)
+	return !errors.Is(err, os.ErrNotExist)
 }
 
 // resetFailure returns the name of the failed step for the summary, or "" when
