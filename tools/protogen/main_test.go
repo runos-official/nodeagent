@@ -35,6 +35,19 @@ func TestReferenceModeRefusesProtectedGeneratedFileBeforeWrite(t *testing.T) {
 				return alias
 			},
 		},
+		{
+			name: "hard-linked file",
+			outputPath: func(t *testing.T, root string) string {
+				dir := filepath.Join(root, "proto-output")
+				if err := os.Mkdir(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Link(filepath.Join(root, generatedFile), filepath.Join(dir, filepath.Base(generatedFile))); err != nil {
+					t.Fatal(err)
+				}
+				return dir
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()

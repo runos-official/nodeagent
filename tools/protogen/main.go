@@ -151,10 +151,18 @@ func referenceOutputPath(root, printTo string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolving protected generated file %s: %w", protected, err)
 	}
-	if resolvedOutput == resolvedProtected {
+	if resolvedOutput == resolvedProtected || sameFile(resolvedOutput, resolvedProtected) {
 		return "", fmt.Errorf("refusing to overwrite protected generated file %s", protected)
 	}
 	return output, nil
+}
+
+// sameFile reports whether both names lead to one file: a hard link, or another
+// letter case on a file system that ignores it.
+func sameFile(a, b string) bool {
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }
 
 // resolvePath resolves every existing symlink in path. A reference directory
