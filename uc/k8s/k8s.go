@@ -20,6 +20,37 @@ import (
 // a stand-in.
 var KubectlPath = "/usr/bin/kubectl"
 
+const (
+	adminKubeconfig = "/etc/kubernetes/admin.conf"
+	// kubectlCacheDir holds what kubectl keeps between calls about the API of the
+	// cluster. It is lost at a reboot, and kubectl then asks again.
+	kubectlCacheDir = "/run/runos/kubectl-cache"
+)
+
+// proxyVariables tell a program how to leave the node.
+var proxyVariables = []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"}
+
+// kubectlEnv is the whole environment of kubectl. It does not pass on the
+// environment of the agent, because kubectl reads preferences and switches from
+// it and from the home folder, and these can change what a request does although
+// its arguments are checked. KUBERC=off leaves the preferences file unread. The
+// proxy variables stay as the node has them: a node can need them, or the
+// exception in them, to reach its API server.
+func kubectlEnv() []string {
+	env := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"KUBECONFIG=" + adminKubeconfig,
+		"KUBERC=off",
+		"KUBECACHEDIR=" + kubectlCacheDir,
+	}
+	for _, name := range proxyVariables {
+		if value := os.Getenv(name); value != "" {
+			env = append(env, name+"="+value)
+		}
+	}
+	return env
+}
+
 // IsNodeReady reports whether the local node is Ready in the Kubernetes API.
 func IsNodeReady() bool {
 	// Check if /etc/kubernetes/admin.conf exists, else use /etc/kubernetes/kubelet.conf
@@ -77,8 +108,6 @@ func IsNodeReady() bool {
 // removed on return. Returns an error (rather than panicking) so callers can
 // surface the failure through the normal handler error path.
 func ApplyYamlResourceFile(file []byte) error {
-	kubeConfigPath := "/etc/kubernetes/admin.conf"
-
 	// Write the YAML content to a unique temp file so concurrent applies
 	// (5 workers) cannot clobber each other.
 	tmpFile, err := os.CreateTemp("", "runos_apply_*.yaml")
@@ -99,7 +128,7 @@ func ApplyYamlResourceFile(file []byte) error {
 	}
 
 	cmd := exec.Command(KubectlPath, "apply", "-f", outputPath)
-	cmd.Env = append(os.Environ(), fmt.Sprintf("KUBECONFIG=%s", kubeConfigPath))
+	cmd.Env = kubectlEnv()
 	// The stdout of the agent is its log, and program output does not belong there.
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -154,10 +183,8 @@ func DeleteCR(group string, version string, resource string, namespace string, r
 // RunKubectlCommand runs kubectl with the given arguments against the local
 // admin kubeconfig and returns its combined output.
 func RunKubectlCommand(kubectlArgs []string) (string, error) {
-	kubeConfigPath := "/etc/kubernetes/admin.conf"
-
 	cmd := exec.Command(KubectlPath, kubectlArgs...)
-	cmd.Env = append(os.Environ(), fmt.Sprintf("KUBECONFIG=%s", kubeConfigPath))
+	cmd.Env = kubectlEnv()
 
 	target := describeKubectl(kubectlArgs)
 	var stdout, stderr bytes.Buffer
