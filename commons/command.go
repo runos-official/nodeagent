@@ -175,6 +175,7 @@ func ProcessInstallCommandsStatusAware(commandList *l2sec.InstallCommandList) er
 	// The last STATUS_UPDATE of the list, so a failure event can say how far
 	// the install came.
 	lastStatus := ""
+	reporter := &statusReporter{}
 
 	for i, cmd := range commandList.Commands {
 		// Handle STATUS_UPDATE: echo commands
@@ -195,13 +196,13 @@ func ProcessInstallCommandsStatusAware(commandList *l2sec.InstallCommandList) er
 			// then also aborts, because starting a cluster on a guess is the defect this exists to
 			// remove; the remedy is to run the install again.
 			if strings.EqualFold(statusMsg, initialisingNewClusterStatus) {
-				if err := confirmFirstNodeClaim(backend.UpdateStatus); err != nil {
+				if err := confirmFirstNodeClaim(sendStatus); err != nil {
 					roslog.FinishInstallProgress(false)
 					roslog.InstallError(err.Error())
-					if err2 := backend.UpdateStatus("INSTALL_ERROR"); err2 != nil {
+					if err2 := reporter.report("INSTALL_ERROR"); err2 != nil {
 						roslog.InstallError(fmt.Sprintf("Failed to update error status: %v", err2))
 					}
-					if err2 := backend.AddNodelogStructured(1, "NodeInstallationFailure", err.Error(),
+					if err2 := addNodeLog(1, "NodeInstallationFailure", err.Error(),
 						"FIRST_NODE_CLAIM_NOT_CONFIRMED", "This node could not confirm with nodeward that it still holds the cluster's first-node role.",
 						"Run `sudo runos install` again. If another machine now holds the role, this one joins it as a control plane.", ""); err2 != nil {
 						roslog.InstallError(fmt.Sprintf("Failed to log to Nodeward: %v", err2))
@@ -212,7 +213,7 @@ func ProcessInstallCommandsStatusAware(commandList *l2sec.InstallCommandList) er
 			}
 
 			// Update status back to Nodeward
-			if err := backend.UpdateStatus(statusMsg); err != nil {
+			if err := reporter.report(statusMsg); err != nil {
 				roslog.InstallWarning(fmt.Sprintf("Failed to update status to Nodeward: %v", err))
 			}
 
@@ -272,7 +273,7 @@ func ProcessInstallCommandsStatusAware(commandList *l2sec.InstallCommandList) er
 
 			if cmd.IgnoreFailure {
 				roslog.InstallWarning(logMessage)
-				if err2 := backend.AddNodelogStructured(2, "NodeInstallationWarning", userMessage, code, cause, remedy, ""); err2 != nil {
+				if err2 := addNodeLog(2, "NodeInstallationWarning", userMessage, code, cause, remedy, ""); err2 != nil {
 					roslog.InstallError(fmt.Sprintf("Failed to log warning to Nodeward: %v", err2))
 				}
 				continue
@@ -281,13 +282,13 @@ func ProcessInstallCommandsStatusAware(commandList *l2sec.InstallCommandList) er
 			// Mark progress as failed
 			roslog.FinishInstallProgress(false)
 
-			if err2 := backend.UpdateStatus("INSTALL_ERROR"); err2 != nil {
+			if err2 := reporter.report("INSTALL_ERROR"); err2 != nil {
 				roslog.InstallError(fmt.Sprintf("Failed to update error status: %v", err2))
 			}
 
 			roslog.InstallError(logMessage)
 
-			if err2 := backend.AddNodelogStructured(1, "NodeInstallationFailure", userMessage, code, cause, remedy, ""); err2 != nil {
+			if err2 := addNodeLog(1, "NodeInstallationFailure", userMessage, code, cause, remedy, ""); err2 != nil {
 				roslog.InstallError(fmt.Sprintf("Failed to log to Nodeward: %v", err2))
 			}
 			return fmt.Errorf("%s", logMessage)

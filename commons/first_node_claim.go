@@ -69,7 +69,7 @@ func confirmFirstNodeClaim(report func(status string) error) error {
 		last = detail
 		if attempt < confirmClaimAttempts {
 			roslog.InstallWarning(fmt.Sprintf("Could not confirm the first-node role with nodeward (attempt %d of %d): %s", attempt, confirmClaimAttempts, detail))
-			time.Sleep(confirmClaimInterval)
+			pauseBeforeRetry(confirmClaimInterval)
 		}
 	}
 	return fmt.Errorf("not initialising a cluster: nodeward could not confirm that this node still holds the cluster's first-node role after %d attempts over %s (%s). Run `sudo runos install` again once nodeward is reachable",
