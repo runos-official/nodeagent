@@ -45,7 +45,7 @@ func damage(t *testing.T, path string) {
 // FCR 3050: a snapshot whose checksum does not fit cannot be restored, so the
 // upgrade stops before any change. The status read alone does not see it.
 func TestUpgradeStopsOnASnapshotThatCannotBeRestored(t *testing.T) {
-	check := func(t *testing.T, rec *upgradeRecorder) {
+	check := func(t *testing.T, rec *upgradeRecorder) string {
 		t.Helper()
 		got := runUpgrade(t, validUpgradeRequest())
 		if got.Success || got.FailedStep != "snapshot" || got.ChangesMade || !strings.Contains(got.Message, "checksum") {
@@ -56,13 +56,17 @@ func TestUpgradeStopsOnASnapshotThatCannotBeRestored(t *testing.T) {
 				t.Errorf("%q ran", c)
 			}
 		}
+		return got.Message
 	}
 	t.Run("the kept snapshot", func(t *testing.T) {
 		rec := &upgradeRecorder{target: "1.35.9"}
 		rec.install(t)
 		seedSnapshot(t, rec, seededFacts("1.35.9", true, false), "first attempt")
 		damage(t, rec.snapshotFile())
-		check(t, rec)
+		// Every later try meets the same file, so the message names the way out.
+		if msg := check(t, rec); !strings.Contains(msg, "Remove it and pre-upgrade.json") {
+			t.Errorf("message = %q, want what to do", msg)
+		}
 	})
 	t.Run("the kept snapshot was cut", func(t *testing.T) {
 		rec := &upgradeRecorder{target: "1.35.9"}

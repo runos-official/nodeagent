@@ -449,7 +449,8 @@ func (r *upgradeRun) keepSnapshot(dbPath string, facts preUpgradeFacts) error {
 			facts.Hash, facts.Revision, facts.TotalKey, facts.SizeBytes)
 	}
 	if err := checkSnapshotFile(dbPath); err != nil {
-		return fmt.Errorf("the kept snapshot %s is damaged, so etcd cannot restore it: %v", dbPath, err)
+		return fmt.Errorf("the kept snapshot %s is damaged, so etcd cannot restore it: %v. Remove it and "+
+			"%s in the same folder by hand to let the next upgrade take a new snapshot", dbPath, err, preUpgradeFactsName)
 	}
 	r.facts = &facts
 	r.snapshot = facts.snapshot(dbPath, true)

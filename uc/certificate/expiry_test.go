@@ -125,3 +125,17 @@ func TestSlowNodeLogDoesNotHoldTheRenewal(t *testing.T) {
 		t.Fatal("the renewal waits for the node log entry")
 	}
 }
+
+// The entry runs beside the renewal, so the guard of the loop does not catch its
+// panic. Without its own guard the agent process ends.
+func TestAPanicInTheNodeLogKeepsTheRenewedCertificate(t *testing.T) {
+	captureLogs(t)
+	ca := csrtest.NewCA(t)
+	p := currentCreds(t, ca)
+	d, _ := newDeps(p, &fakeL2{respond: csrNodeward(t, ca, p)})
+	d.NodeLog = func(string, string) error { panic("no connection") }
+	res, err := renewOnce(context.Background(), d)
+	if err != nil || res.Status != StatusRenewed || !res.NodeLogFailed {
+		t.Fatalf("got %+v, %v; want a renewed certificate and a missing node log entry", res, err)
+	}
+}

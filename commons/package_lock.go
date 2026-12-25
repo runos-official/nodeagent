@@ -105,8 +105,7 @@ func refusalLines(output string) []string {
 }
 
 // isPackageLockFault reports whether output is apt saying that it cannot use a
-// lock file at all, for example on a read-only file system or without root. apt
-// then adds the same summary as for a held lock, but no wait can help. "Are you
+// lock file at all, for example without the right to open it. apt then adds the same summary as for a held lock, but no wait can help. "Are you
 // root?" alone is no sign: apt-mark also adds it when dpkg met a held lock.
 func isPackageLockFault(output string) bool {
 	for _, line := range refusalLines(output) {

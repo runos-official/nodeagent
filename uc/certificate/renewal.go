@@ -326,7 +326,16 @@ func renewOnce(ctx context.Context, d deps) (Result, error) {
 // this renewal; it then goes on in the background.
 func sendNodeLog(ctx context.Context, d deps) error {
 	sent := make(chan error, 1)
-	go func() { sent <- d.NodeLog(d.Event, d.Message) }()
+	go func() {
+		// The guard of the renewal loop does not reach this goroutine, and the
+		// renewed certificate is already in place.
+		defer func() {
+			if r := recover(); r != nil {
+				sent <- fmt.Errorf("the entry ended on a panic: %v", r)
+			}
+		}()
+		sent <- d.NodeLog(d.Event, d.Message)
+	}()
 	select {
 	case err := <-sent:
 		return err
