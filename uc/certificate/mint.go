@@ -3,9 +3,11 @@ package certificate
 import (
 	"context"
 	"crypto"
+	"crypto/x509"
 	"fmt"
 	"time"
 
+	"github.com/runos-official/nodeagent/backend"
 	"github.com/runos-official/nodeagent/l2sec"
 	"github.com/runos-official/nodeagent/roslog"
 	"github.com/runos-official/nodeagent/uc/certstore"
@@ -24,7 +26,8 @@ type issued struct {
 // proof of possession. The response content decides the path: an old
 // nodeward returns a key, which is used as before. Errors never cause a
 // legacy request. Nothing is written here. callTimeout gives the timeout of
-// each wire call.
+// each wire call. An expired certificate sends no call: the result is a
+// CertificateExpiredError, or the refusal of the first call.
 func requestCertificate(ctx context.Context, c MintClient, p certstore.Paths, now func() time.Time, callTimeout func() time.Duration) (*issued, error) {
 	current, err := certstore.LoadKeyPair(p.Cert, p.Key)
 	if err != nil {
@@ -34,14 +37,26 @@ func requestCertificate(ctx context.Context, c MintClient, p certstore.Paths, no
 	if !ok || len(current.Certificate) == 0 {
 		return nil, fmt.Errorf("current key cannot sign a mint proof")
 	}
+	leaf, err := x509.ParseCertificate(current.Certificate[0])
+	if err != nil {
+		return nil, fmt.Errorf("parse the current certificate: %w", err)
+	}
 	key, err := csrcert.NewKey()
 	if err != nil {
 		return nil, err
 	}
 
+	// refused is the answer to the first call of this attempt.
+	var refused error
 	var resp *l2sec.RegenerateCertificateResponse
 	err = csrcert.CallWithProof(signer, current.Certificate[0], l2sec.Nodeward_RegenerateCertificate_FullMethodName, key, now,
 		func(proof *l2sec.MintProof) error {
+			if !now().Before(leaf.NotAfter) {
+				if refused != nil {
+					return refused
+				}
+				return &backend.CertificateExpiredError{NotAfter: leaf.NotAfter, Serial: fmt.Sprintf("%x", leaf.SerialNumber)}
+			}
 			callCtx, cancel := context.WithTimeout(ctx, callTimeout())
 			defer cancel()
 			var callErr error
@@ -49,6 +64,7 @@ func requestCertificate(ctx context.Context, c MintClient, p certstore.Paths, no
 				CsrPem: key.CSRPEM(),
 				Proof:  proof,
 			})
+			refused = callErr
 			return callErr
 		})
 	if err != nil {

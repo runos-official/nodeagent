@@ -87,7 +87,7 @@ func TestL2SecDialRidesThroughATenSecondOutage(t *testing.T) {
 	})
 
 	start := time.Now()
-	conn, err := dialL2Sec(addr, insecure.NewCredentials())
+	conn, err := dialL2Sec(addr, insecure.NewCredentials(), l2secDialTimeout)
 	if err != nil {
 		if lerr := <-up; lerr != nil {
 			t.Skipf("could not listen on %s again: %v", addr, lerr)

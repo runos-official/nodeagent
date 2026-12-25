@@ -188,7 +188,8 @@ func CheckHeldCertificate() error {
 // instead of a raw Go stack trace.
 //
 // An expired held certificate gives a CertificateExpiredError at once: no
-// network call and no log line. A TLS refusal of the client certificate gives
+// network call and no log line. A dial ends when the certificate expires, with
+// the same error, so no connection attempt starts after that. A TLS refusal of the client certificate gives
 // a ClientCertificateRefusedError that wraps the dial error.
 func NodewardL2Sec() (l2sec.NodewardClient, context.Context, context.CancelFunc, *grpc.ClientConn, error) {
 	// Check the held certificate before the first log line, so an expired
@@ -207,8 +208,18 @@ func NodewardL2Sec() (l2sec.NodewardClient, context.Context, context.CancelFunc,
 	var withheld atomic.Bool
 	tlsConfig.GetClientCertificate = chooseClientCertificate(tlsConfig.Certificates, &withheld)
 	watch := &refusalWatch{}
-	conn, err := dialL2Sec(addrL2Sec, watchCreds{TransportCredentials: credentials.NewTLS(tlsConfig), w: watch})
+	limit := l2secDialLimit
+	leaf := heldLeaf(tlsConfig)
+	if leaf != nil {
+		limit = min(limit, leaf.NotAfter.Sub(l2secNow()))
+	}
+	conn, err := dialL2Sec(addrL2Sec, watchCreds{TransportCredentials: credentials.NewTLS(tlsConfig), w: watch}, limit)
 	if err != nil {
+		if leaf != nil && !l2secNow().Before(leaf.NotAfter) {
+			// The certificate expired during the dial. The expiry is the
+			// reason that counts, and its own line reports it.
+			return nil, nil, nil, nil, &CertificateExpiredError{NotAfter: leaf.NotAfter, Serial: fmt.Sprintf("%x", leaf.SerialNumber)}
+		}
 		if refused := classifyDialRefusal(err, withheld.Load(), watch.seen()); IsClientCertificateRefused(refused) {
 			// The server refused the certificate: the name resolves, so the
 			// DNS diagnosis does not apply.
@@ -234,14 +245,29 @@ func NodewardL2Sec() (l2sec.NodewardClient, context.Context, context.CancelFunc,
 	return c, ctx, cancel, conn, nil
 }
 
+// heldLeaf returns the client leaf of cfg, or nil.
+func heldLeaf(cfg *tls.Config) *x509.Certificate {
+	if len(cfg.Certificates) == 0 || len(cfg.Certificates[0].Certificate) == 0 {
+		return nil
+	}
+	if leaf := cfg.Certificates[0].Leaf; leaf != nil {
+		return leaf
+	}
+	leaf, err := x509.ParseCertificate(cfg.Certificates[0].Certificate[0])
+	if err != nil {
+		return nil
+	}
+	return leaf
+}
+
 // dialL2Sec dials addr with the L2Sec connect schedule and service config,
-// bounded by l2secDialTimeout.
-func dialL2Sec(addr string, creds credentials.TransportCredentials) (*grpc.ClientConn, error) {
+// bounded by limit.
+func dialL2Sec(addr string, creds credentials.TransportCredentials, limit time.Duration) (*grpc.ClientConn, error) {
 	attemptCount := 0
 	// Bound a single dial attempt. We use DialContext with a timeout instead of
 	// grpc.WithBlock + no deadline, so a dead control plane cannot hang the dial
 	// forever; the agent's reconnect loop owns retry/backoff at a higher level.
-	dialCtx, dialCancel := context.WithTimeout(context.Background(), l2secDialLimit)
+	dialCtx, dialCancel := context.WithTimeout(context.Background(), limit)
 	defer dialCancel()
 	return grpc.DialContext(dialCtx, addr,
 		grpc.WithTransportCredentials(creds),

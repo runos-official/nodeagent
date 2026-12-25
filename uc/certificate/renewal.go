@@ -312,13 +312,27 @@ func renewOnce(ctx context.Context, d deps) (Result, error) {
 	}
 
 	// 10. The node log entry. A failure leaves the child.
-	if err := d.NodeLog(d.Event, d.Message); err != nil {
+	if err := sendNodeLog(ctx, d); err != nil {
 		roslog.W("Could not send the certificate renewal to the node log; the renewed certificate stays", err,
 			"event", d.Event)
 		res.NodeLogFailed = true
 	}
 	roslog.I("Certificate renewed", "serial", res.Serial, "not_after", res.NotAfter.Format(time.RFC3339))
 	return res, nil
+}
+
+// sendNodeLog sends the node log entry and waits for it until ctx ends. The
+// entry has its own limits, which can be longer than the time that is left for
+// this renewal; it then goes on in the background.
+func sendNodeLog(ctx context.Context, d deps) error {
+	sent := make(chan error, 1)
+	go func() { sent <- d.NodeLog(d.Event, d.Message) }()
+	select {
+	case err := <-sent:
+		return err
+	case <-ctx.Done():
+		return fmt.Errorf("the time for this renewal ended before the entry was sent: %w", ctx.Err())
+	}
 }
 
 // takeLock takes the renewal lock. When OnStep is set, it first tries once
@@ -383,7 +397,8 @@ func liveResult(p certstore.Paths, st string) (Result, error) {
 // mint runs the mint sequence on one connection: an attempt with a fresh
 // key; one more attempt at once when the answer may be lost; one more 5 s
 // after a ResourceExhausted refusal of that retry. At most 3 attempts,
-// inside 120 s. Any other refusal returns unchanged.
+// inside 120 s. Any other refusal returns unchanged. No call starts after the
+// held certificate expired: the refusal of the call before it returns.
 func mint(ctx context.Context, d deps) (certstore.Material, error) {
 	deadline := d.Now().Add(mintBudget)
 	c, closeConn, err := d.Dial(ctx)
@@ -402,6 +417,13 @@ func mint(ctx context.Context, d deps) (certstore.Material, error) {
 		got, err := requestCertificate(ctx, c, d.Paths, d.Now, callTimeout)
 		if err == nil {
 			return got.material()
+		}
+		if backend.IsCertificateExpired(err) {
+			// This attempt sent nothing.
+			if lastErr != nil {
+				err = lastErr
+			}
+			return certstore.Material{}, err
 		}
 		lastErr = err
 		// The predicate hears every failed call, also an unusable answer,
