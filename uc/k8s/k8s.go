@@ -204,13 +204,18 @@ func RunKubectlCommand(kubectlArgs []string) (string, error) {
 // InstallHelmChart installs the given Helm chart (HTTP or OCI repo) into the
 // namespace and returns the helm command output.
 func InstallHelmChart(repoURL, myRepoName, myChartName, chartName, namespace, valuesURL, version string) (string, error) {
-	// Check if this is an OCI-based chart
-	if strings.HasPrefix(repoURL, "oci://") {
-		return handleOCIBasedChartInstall(repoURL, myChartName, chartName, namespace, valuesURL, version)
-	}
+	return withHelmRelease(namespace, myChartName, func() (string, error) {
+		if err := waitForHelmLock(namespace, myChartName); err != nil {
+			return "", err
+		}
+		// Check if this is an OCI-based chart
+		if strings.HasPrefix(repoURL, "oci://") {
+			return handleOCIBasedChartInstall(repoURL, myChartName, chartName, namespace, valuesURL, version)
+		}
 
-	// Handle traditional repository-based charts
-	return handleTraditionalChartInstall(repoURL, myRepoName, myChartName, chartName, namespace, valuesURL, version)
+		// Handle traditional repository-based charts
+		return handleTraditionalChartInstall(repoURL, myRepoName, myChartName, chartName, namespace, valuesURL, version)
+	})
 }
 
 // helmInstallArgs assembles the argument slice for a `helm upgrade --install`
@@ -324,6 +329,12 @@ func handleTraditionalChartInstall(repoURL, myRepoName, myChartName, chartName, 
 // UninstallHelmChart uninstalls the named Helm release from the namespace and
 // returns the helm command output.
 func UninstallHelmChart(myRepoName, myChartName, namespace string) (string, error) {
+	return withHelmRelease(namespace, myChartName, func() (string, error) {
+		return uninstallHelmChart(myRepoName, myChartName, namespace)
+	})
+}
+
+func uninstallHelmChart(myRepoName, myChartName, namespace string) (string, error) {
 	kubeConfigPath := "/etc/kubernetes/admin.conf"
 
 	// Create uninstall command
