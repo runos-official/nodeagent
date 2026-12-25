@@ -28,6 +28,7 @@ as the GitHub release notes, so every released version needs a section here.
 - The agent log (`/var/log/runos.log`) records names, codes and sizes, and no content. A `kubectl` call is logged with its verb, kind, name, namespace and sizes, an applied manifest with the kinds, names and size of its objects, a Helm install with its release, chart, namespace, version and repository host, and an install command with its place in the list, its program name and sizes. The output of a failed install step and of the agent's own commands stays in the log with secrets masked, and the query of a URL is cut from logged errors. The replies to the control plane are unchanged. About 15 minutes after its first start this version also brings the older lines of the log and of its rotated files to this form, in the background. Program output between those older lines is blanked.
 - `runos certificate status` shows when the renewal opens (`renewalOpensAt` with `--json`), and the help text names the renewal window.
 - The agent log no longer grows with every periodic pass. The line `Setting WireGuard peer` appears at INFO only for a new or changed peer, and the lines of the heartbeat and of the control plane poll moved to DEBUG. Instructions from the control plane and failures are logged as before.
+- The list of packages that asked for a reboot (`rebootTriggerPackages`) names each package once and leaves out the packages that are no longer installed. Before, it was the raw list of Ubuntu, which still names the kernels that the same update removed.
 
 ### Security
 

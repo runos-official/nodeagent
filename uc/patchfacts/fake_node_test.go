@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -47,6 +48,7 @@ type fakeNode struct {
 	showholdErr error
 
 	dpkgVersionsOut string
+	dpkgVersionsErr error
 
 	simulateOut string
 	simulateErr error
@@ -84,6 +86,8 @@ type fakeNode struct {
 	// calls records every argv the collector ran, so a test can assert what
 	// did and did not reach the node.
 	calls []string
+	// callsMu lets a test run passes at the same time.
+	callsMu sync.Mutex
 }
 
 type fakeDirEntry struct {
@@ -166,7 +170,9 @@ func (n *fakeNode) collector() *Collector {
 	}
 	return &Collector{
 		run: func(name string, args ...string) (string, error) {
+			n.callsMu.Lock()
 			n.calls = append(n.calls, strings.Join(append([]string{name}, args...), " "))
+			n.callsMu.Unlock()
 			return n.dispatch(name, args)
 		},
 		readFile: func(path string) ([]byte, error) {
@@ -216,7 +222,7 @@ func (n *fakeNode) dispatch(name string, args []string) (string, error) {
 		if strings.Contains(joined, "linux-image-*") {
 			return n.dpkgKernelsOut, n.dpkgKernelsErr
 		}
-		return n.dpkgVersionsOut, nil
+		return n.dpkgVersionsOut, n.dpkgVersionsErr
 	case "apt-mark":
 		return n.showholdOut, n.showholdErr
 	case "apt-get":

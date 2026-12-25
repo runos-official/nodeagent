@@ -66,7 +66,7 @@ var commandTable = []command{{
 	name:       "dpkg-query",
 	args:       []string{"-W", "-f=${Package} ${Version} ${db:Status-Status}\n"},
 	takesNames: true,
-	purpose:    "read the version each held package is held at",
+	purpose:    "read the version and the status of named packages: the held ones, and the ones that asked for a reboot",
 }, {
 	key:  cmdAptSimulateUpdate,
 	name: "apt-get",

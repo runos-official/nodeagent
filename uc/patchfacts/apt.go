@@ -56,6 +56,35 @@ func parseDpkgVersions(out string) map[string]string {
 	return versions
 }
 
+// parseRemovedPackages reads the same rows and returns the packages that are not
+// on the node: dpkg knows no such package, or it has only configuration files of
+// it. A package with a row for a second architecture is on the node when one of
+// the rows says so.
+func parseRemovedPackages(out string) map[string]bool {
+	removed, present := map[string]bool{}, map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		if name, ok := strings.CutPrefix(line, "dpkg-query: no packages found matching "); ok {
+			removed[strings.TrimSpace(name)] = true
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		// A removed package can have no version, so the status is the last field.
+		switch fields[len(fields)-1] {
+		case "not-installed", "config-files":
+			removed[fields[0]] = true
+		default:
+			present[fields[0]] = true
+		}
+	}
+	for name := range present {
+		delete(removed, name)
+	}
+	return removed
+}
+
 // kernelRelease returns the kernel release a linux-image package name carries,
 // for example "6.8.0-147-generic" for "linux-image-6.8.0-147-generic". It
 // returns false for a meta package such as linux-image-generic or

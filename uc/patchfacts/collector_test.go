@@ -506,6 +506,55 @@ func TestRebootRequiredAndItsTriggers(t *testing.T) {
 		}
 	})
 
+	// Ubuntu appends to the trigger list and never cleans it, so it still names
+	// the kernels that the same update removed.
+	t.Run("a trigger that is no longer installed", func(t *testing.T) {
+		const list = "linux-image-6.8.0-136-generic\nlinux-base\nlinux-image-6.8.0-139-generic\nlinux-base\nlibc6\nlinux-image-6.8.0-151-generic\nlinux-base\n"
+		const removed = "linux-image-6.8.0-136-generic 6.8.0-136.136 config-files\n"
+		const purged = "dpkg-query: no packages found matching linux-image-6.8.0-139-generic\n"
+		const present = "linux-base 4.5ubuntu9 installed\nlibc6 2.39-0ubuntu8.6 installed\nlinux-image-6.8.0-151-generic 6.8.0-151.151 half-configured\n"
+		for _, tc := range []struct {
+			name, out string
+			err       error
+			want      []string
+		}{
+			{"removed and purged", removed + purged + present, errors.New("exit status 1"), []string{"linux-base", "libc6", "linux-image-6.8.0-151-generic"}},
+			{"dpkg does not answer", "", errors.New("exit status 2"), []string{"linux-image-6.8.0-136-generic", "linux-base", "linux-image-6.8.0-139-generic", "libc6", "linux-image-6.8.0-151-generic"}},
+			{"one of two architectures", "libc6 2.39 not-installed\nlibc6 2.39 installed\n" + purged + removed, nil, []string{"linux-base", "libc6", "linux-image-6.8.0-151-generic"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				node := capturedNode(t)
+				node.modTimes[pathRebootRequired] = time.Unix(flagged, 0).UTC()
+				node.files[pathRebootRequiredPkg] = list
+				node.dpkgVersionsOut, node.dpkgVersionsErr = tc.out, tc.err
+				rec, err := node.collector().Collect(Options{})
+				if err != nil {
+					t.Fatalf("Collect: %v", err)
+				}
+				if !rec.RebootRequired || !reflect.DeepEqual(rec.RebootTriggerPackages, tc.want) {
+					t.Errorf("reboot required %v, triggers %v; want true and %v", rec.RebootRequired, rec.RebootTriggerPackages, tc.want)
+				}
+			})
+		}
+	})
+
+	// A line that is no package name never reaches a command, and stays visible.
+	t.Run("a trigger that is no package name", func(t *testing.T) {
+		node := capturedNode(t)
+		node.modTimes[pathRebootRequired] = time.Unix(flagged, 0).UTC()
+		node.files[pathRebootRequiredPkg] = "--admindir=/tmp\n"
+		rec, err := node.collector().Collect(Options{})
+		if err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		if want := []string{"--admindir=/tmp"}; !reflect.DeepEqual(rec.RebootTriggerPackages, want) {
+			t.Errorf("triggers = %v, want %v", rec.RebootTriggerPackages, want)
+		}
+		if node.ran("--admindir") {
+			t.Error("the line went to a command")
+		}
+	})
+
 	t.Run("a pending reboot with no readable trigger list", func(t *testing.T) {
 		node := capturedNode(t)
 		node.modTimes[pathRebootRequired] = time.Unix(flagged, 0).UTC()

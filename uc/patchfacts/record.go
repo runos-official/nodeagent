@@ -98,7 +98,8 @@ type Record struct {
 	// seven days.
 	RebootRequiredSince *time.Time `json:"rebootRequiredSince"`
 
-	// RebootTriggerPackages are the packages that asked for the reboot. It is
+	// RebootTriggerPackages are the packages that asked for the reboot and are
+	// still on the node, each once. It is
 	// empty when none is readable; an existing flag file with no readable
 	// package list keeps RebootRequired true and records the read error.
 	RebootTriggerPackages []string `json:"rebootTriggerPackages"`

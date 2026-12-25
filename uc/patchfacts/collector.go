@@ -178,8 +178,41 @@ func (c *Collector) collectReboot(rec *Record) {
 		return
 	}
 	if names := parseLines(string(b)); len(names) > 0 {
-		rec.RebootTriggerPackages = names
+		rec.RebootTriggerPackages = c.presentTriggers(names)
 	}
+}
+
+// presentTriggers returns each name once and leaves out the packages that dpkg
+// calls removed. Ubuntu appends to the trigger list and never cleans it, so
+// after an update that also removes old kernels the list still names them. A
+// name that dpkg says nothing about stays.
+func (c *Collector) presentTriggers(names []string) []string {
+	seen := map[string]bool{}
+	var unique, safe []string
+	for _, n := range names {
+		if seen[n] {
+			continue
+		}
+		seen[n] = true
+		unique = append(unique, n)
+		if safeName(n) {
+			safe = append(safe, n)
+		}
+	}
+	if len(safe) == 0 {
+		return unique
+	}
+	// dpkg-query fails when it does not know one of the names, and still prints
+	// the others. The output decides, not the exit code.
+	out, _ := c.exec(cmdDpkgHeldVersions, safe...)
+	removed := parseRemovedPackages(out)
+	present := make([]string, 0, len(unique))
+	for _, n := range unique {
+		if !removed[n] {
+			present = append(present, n)
+		}
+	}
+	return present
 }
 
 // collectRebootFlag fills rebootRequired and rebootRequiredSince. The onset is
