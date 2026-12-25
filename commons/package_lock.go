@@ -104,9 +104,33 @@ func refusalLines(output string) []string {
 	return lines
 }
 
+// isPackageLockFault reports whether output is apt saying that it cannot use a
+// lock file at all, for example on a read-only file system or without root. apt
+// then adds the same summary as for a held lock, but no wait can help. "Are you
+// root?" alone is no sign: apt-mark also adds it when dpkg met a held lock.
+func isPackageLockFault(output string) bool {
+	for _, line := range refusalLines(output) {
+		lower := strings.ToLower(line)
+		// apt-pkg GetLock, when the open fails. For a held lock it says "Could
+		// not get lock".
+		if strings.Contains(lower, "could not open lock file") {
+			return true
+		}
+		// apt-pkg debSystem::Lock. For a held lock it asks "is another process
+		// using it?".
+		if strings.Contains(lower, "unable to ") && strings.Contains(lower, "are you root?") {
+			return true
+		}
+	}
+	return false
+}
+
 // IsPackageLockRefusal reports whether output is apt or dpkg refusing to run
 // because another process holds a package lock.
 func IsPackageLockRefusal(output string) bool {
+	if isPackageLockFault(output) {
+		return false
+	}
 	for _, line := range refusalLines(output) {
 		lower := strings.ToLower(line)
 		for _, fragment := range packageLockRefusals {
@@ -222,7 +246,7 @@ func (w PackageLockWait) Run(run func() (string, error)) (string, error) {
 			return out, nil
 		}
 		lock, isLock := lockNamedIn(out), IsPackageLockRefusal(out)
-		if !isLock && (errors.Is(err, ErrCommandHung) || isExitCode(err, 100)) {
+		if !isLock && !isPackageLockFault(out) && (errors.Is(err, ErrCommandHung) || isExitCode(err, 100)) {
 			if held, heldLock, probeErr := w.Probe(); probeErr == nil && held {
 				isLock, lock = true, heldLock
 			}
