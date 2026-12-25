@@ -138,3 +138,24 @@ func TestResetFailure(t *testing.T) {
 		})
 	}
 }
+
+// Uninstall changes the machine, so no test can run it. This reads its order: the
+// verdict on the reset comes after the steps that stop the containers.
+func TestUninstallJudgesTheResetAfterTheContainersStopped(t *testing.T) {
+	src, err := os.ReadFile("uninstall.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, body, found := strings.Cut(string(src), "\nfunc Uninstall(full bool) error {")
+	if !found {
+		t.Fatal("func Uninstall is not in uninstall.go")
+	}
+	last := -1
+	for _, step := range []string{"ExecuteCommandGetResponse2(kubeadmResetCommand)", "rmp -fa", "[c]ontainerd-shim", "systemctl stop containerd", "resetFailure(resetOut, resetErr,", "wipe /etc/kubernetes"} {
+		at := strings.Index(body, step)
+		if at <= last {
+			t.Errorf("%q is missing or too early in Uninstall", step)
+		}
+		last = at
+	}
+}
