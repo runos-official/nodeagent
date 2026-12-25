@@ -41,6 +41,12 @@ func TestDecide(t *testing.T) {
 			decision{Action: actAttempt, NextAttemptAt: due}},
 		{"due, no stream for 2 minutes", input{Now: due.Add(noStreamLimit), Timing: timing(due.Add(noStreamLimit)), ReadyAt: due},
 			decision{Action: actAttempt, NextAttemptAt: due}},
+		{"the stream came up at the end of the 2 minutes and settles", input{Now: due.Add(noStreamLimit), Timing: timing(due.Add(noStreamLimit)), ReadyAt: due,
+			Connected: true, ConnectedAt: due.Add(noStreamLimit - time.Second)},
+			decision{Action: actWaitStream, At: due.Add(noStreamLimit + settle - time.Second), ReadyAt: due, NextAttemptAt: due}},
+		{"a stream that keeps coming back does not hold the attempt", input{Now: due.Add(noStreamLimit + settle), Timing: timing(due.Add(noStreamLimit + settle)), ReadyAt: due,
+			Connected: true, ConnectedAt: due.Add(noStreamLimit + settle - time.Second)},
+			decision{Action: actAttempt, NextAttemptAt: due}},
 		{"retry reached, stream settled", input{Now: due.Add(time.Hour), Timing: timing(due.Add(time.Hour)), RetryAt: due.Add(time.Hour), Connected: true},
 			decision{Action: actAttempt, NextAttemptAt: due.Add(time.Hour)}},
 	}

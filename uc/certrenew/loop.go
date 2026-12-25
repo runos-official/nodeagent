@@ -287,16 +287,12 @@ func (l *Loop) cycle(ctx context.Context) {
 			l.s.readyAt = time.Time{}
 			l.lateWarning(timing, now)
 			l.writeState(leaf, timing, dec.NextAttemptAt)
-			at := dec.At
-			if lateAt := leaf.NotAfter.Add(-timing.Life / 6); !l.s.lateWarned && lateAt.After(now) {
-				at = earliest(at, lateAt)
-			}
-			l.sleep(ctx, at, leaf.Serial, false)
+			l.sleep(ctx, l.wakeForLate(dec.At, timing, now), leaf.Serial, false)
 		case actWaitStream:
 			l.s.readyAt = dec.ReadyAt
 			l.lateWarning(timing, now)
 			l.writeState(leaf, timing, dec.NextAttemptAt)
-			l.sleep(ctx, dec.At, leaf.Serial, true)
+			l.sleep(ctx, l.wakeForLate(dec.At, timing, now), leaf.Serial, true)
 		case actAttempt:
 			if ctx.Err() != nil {
 				return
@@ -310,14 +306,18 @@ func (l *Loop) cycle(ctx context.Context) {
 // newLeaf starts a new cycle for a changed held certificate: the retry
 // state and the lost-response flag go.
 func (l *Loop) newLeaf(leaf Leaf) {
+	// The outcome of the renewal that wrote this certificate stays. It comes
+	// from the schedule state, so a failed state write does not lose it.
+	outcome := ""
+	if l.s.lastResult == ResultOK {
+		outcome = l.s.outcome
+	}
 	l.s = cycleState{
 		serial:        leaf.Serial,
 		attempts:      l.s.attempts,
 		lastAttemptAt: l.s.lastAttemptAt,
 		lastResult:    ResultOK,
-	}
-	if l.s.attempts > 0 && l.last.LastResult == ResultOK {
-		l.s.outcome = l.last.Outcome
+		outcome:       outcome,
 	}
 	l.logs.reset()
 }
@@ -349,6 +349,17 @@ func (l *Loop) onExpired(leaf Leaf, timing certpolicy.Timing, dec decision) {
 	}
 	l.s.lastResult = ResultExpired
 	l.writeState(leaf, timing, dec.NextAttemptAt)
+}
+
+// wakeForLate gives the wake time of a sleep until at: earlier when the late
+// warning comes first.
+func (l *Loop) wakeForLate(at time.Time, timing certpolicy.Timing, now time.Time) time.Time {
+	// The warning wants less than a sixth, so wake just after that point.
+	lateAt := timing.NotAfter.Add(-timing.Life / 6).Add(time.Nanosecond)
+	if l.s.lateWarned || !lateAt.After(now) {
+		return at
+	}
+	return earliest(at, lateAt)
 }
 
 // lateWarning writes the one WARN line when less than a sixth of the
@@ -400,17 +411,19 @@ func (l *Loop) attempt(ctx context.Context, leaf Leaf, timing certpolicy.Timing)
 		l.s.lastResult, l.s.outcome, l.s.lastKind = ResultOK, res.Status, 0
 		l.s.errCode, l.s.errMessage = "", ""
 		line.Result, line.Outcome, line.NewSerial = ResultOK, res.Status, res.Serial
-		next, left := l.nextAfterSuccess(now)
-		line.NextAttempt, line.TimeLeft = next, left
-		if res.Serial == leaf.Serial {
+		// The state names the certificate that is on disk now.
+		if child, err := l.d.ReadLeaf(); err == nil {
+			leaf, timing = child, certpolicy.Evaluate(child.NotBefore, child.NotAfter, l.d.NodeID, now)
+			line.NextAttempt, line.TimeLeft = timing.DueAt, timing.Remaining
+		}
+		if res.Serial == line.HeldSerial {
 			// The live certificate did not change: do not attempt again
 			// at once.
 			l.s.retryAt = now.Add(lockBusyRetry)
 			line.NextAttempt = l.s.retryAt
 		}
 		l.logs.write(line)
-		st := l.stateFor(leaf, timing, line.NextAttempt)
-		l.store(st)
+		l.writeState(leaf, timing, line.NextAttempt)
 		return
 
 	case errors.Is(err, certstore.ErrRenewalInProgress):
@@ -442,16 +455,6 @@ func (l *Loop) attempt(ctx context.Context, leaf Leaf, timing certpolicy.Timing)
 	}
 	l.logs.write(line)
 	l.writeState(leaf, timing, l.s.retryAt)
-}
-
-// nextAfterSuccess reads the new leaf for the attempt line.
-func (l *Loop) nextAfterSuccess(now time.Time) (time.Time, time.Duration) {
-	child, err := l.d.ReadLeaf()
-	if err != nil {
-		return time.Time{}, 0
-	}
-	t := certpolicy.Evaluate(child.NotBefore, child.NotAfter, l.d.NodeID, now)
-	return t.DueAt, t.Remaining
 }
 
 func (l *Loop) baseState() State {
@@ -502,8 +505,8 @@ func (l *Loop) store(st State) {
 }
 
 // sleep waits until at, until ctx ends, or until the held serial differs
-// from serial (checked every 30 s; "" skips the check). With
-// onConnection it also returns on a connection change.
+// from serial or does not read (checked every 30 s; "" skips the check). The
+// cycle then reports what it finds. With onConnection it also returns on a connection change.
 func (l *Loop) sleep(ctx context.Context, at time.Time, serial string, onConnection bool) {
 	var wake <-chan struct{}
 	if onConnection {
@@ -531,7 +534,7 @@ func (l *Loop) sleep(ctx context.Context, at time.Time, serial string, onConnect
 		case <-t.C:
 		}
 		if serial != "" {
-			if leaf, err := l.d.ReadLeaf(); err == nil && leaf.Serial != serial {
+			if leaf, err := l.d.ReadLeaf(); err != nil || leaf.Serial != serial {
 				return
 			}
 		}

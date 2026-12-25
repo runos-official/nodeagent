@@ -12,7 +12,8 @@ const (
 	// Nodeward holds the live route of the node.
 	settle = 10 * time.Second
 	// noStreamLimit: an attempt that is ready runs after this wait even
-	// with no connected stream.
+	// with no connected stream. A stream that is up at that moment adds at
+	// most settle.
 	noStreamLimit = 2 * time.Minute
 	// serialCheck is the period of the held serial check during a sleep.
 	serialCheck = 30 * time.Second
@@ -90,14 +91,14 @@ func decide(in input) decision {
 	if ready.IsZero() {
 		ready = in.Now
 	}
-	settled := in.ConnectedAt.Add(settle)
-	limit := ready.Add(noStreamLimit)
-	if (in.Connected && !in.Now.Before(settled)) || !in.Now.Before(limit) {
-		return decision{Action: actAttempt, NextAttemptAt: target}
-	}
-	at := limit
+	at := ready.Add(noStreamLimit)
 	if in.Connected {
-		at = earliest(at, settled)
+		// A stream that came up inside the wait still gets its settle time.
+		// The second bound ends the wait on a stream that keeps coming back.
+		at = earliest(in.ConnectedAt.Add(settle), at.Add(settle))
+	}
+	if !in.Now.Before(at) {
+		return decision{Action: actAttempt, NextAttemptAt: target}
 	}
 	return decision{Action: actWaitStream, At: earliest(at, t.NotAfter), ReadyAt: ready, NextAttemptAt: target}
 }

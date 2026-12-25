@@ -31,6 +31,7 @@ as the GitHub release notes, so every released version needs a section here.
 - The list of packages that asked for a reboot (`rebootTriggerPackages`) names each package once and leaves out the packages that are no longer installed. Before, it was the raw list of Ubuntu, which still names the kernels that the same update removed.
 - After a reboot the node agent sends a patch facts report within seconds of its start. Before, the first report could come 15 minutes later, and until then RunOS still showed the reboot as pending. A restart of the agent on a machine that runs longer than 15 minutes waits for its scheduled report, as before.
 - A command that an ordinary user runs without root, for example `runos version`, prints only its own output. Before, it first printed `Failed to open log file /var/log/runos.log: permission denied`, and then its log lines. Warnings and errors still show, and `RUNOS_LOG_LEVEL` brings the other lines back.
+- The renewal loop of the node certificate closes some small gaps. The warning about a late renewal also comes during the wait for a stream. A certificate file that becomes unreadable shows in the state file within 30 seconds. A stream that comes up at the end of the 2 minutes still gets its 10 seconds before the first request, and a stream that ended during the startup work no longer counts as connected. After a renewal, `/run/runos/certificate-renewal.json` names the new certificate at once, also when the agent stops at that moment, and it keeps the outcome when one write of that file fails.
 
 ### Security
 

@@ -434,7 +434,11 @@ func runConnection(rootCtx context.Context, renewal *certrenew.Loop) (shutdown b
 	// The renewal loop waits for a connected stream before a request. The
 	// signals change no schedule.
 	renewal.NotifyConnected()
-	defer renewal.NotifyDisconnected()
+	// The end counts from the end of the stream: the startup work below and
+	// the teardown can each go on for a long time after it. Once per
+	// connection, so a late end never marks the next connection as down.
+	streamEnded := sync.OnceFunc(renewal.NotifyDisconnected)
+	defer streamEnded()
 
 	roslog.D("Stream established, starting services")
 
@@ -446,6 +450,10 @@ func runConnection(rootCtx context.Context, renewal *certrenew.Loop) (shutdown b
 
 	// Start the instruction stream handler.
 	streamDone := agentstream.StartInstructionStreamHandler(connCtx, stream)
+	go func() {
+		<-streamDone
+		streamEnded()
+	}()
 
 	// VPN peer self-heal: re-apply the WireGuard peer table on every (re)connect,
 	// before HAProxy starts (its Kubernetes API backends are the control-plane
