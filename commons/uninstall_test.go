@@ -13,18 +13,51 @@ import (
 // plus the live rvg* links with their gateway addresses. A re-provisioned box therefore came up
 // owning VM group pool bridges for groups that no longer existed.
 
-// runStep executes one cleanup step with sh, as Uninstall does.
+// machinePrograms are the programs with which the cleanup steps change the machine.
+var machinePrograms = []string{"iptables", "ip6tables", "ip", "systemctl", "networkctl"}
+
+// runStep executes one cleanup step with sh, as Uninstall does. The programs in extraPath come
+// first, and a stand-in that does nothing hides every other machine program.
 func runStep(t *testing.T, step string, extraPath string) string {
 	t.Helper()
-	cmd := exec.Command("/bin/sh", "-c", step)
-	if extraPath != "" {
-		cmd.Env = append(os.Environ(), "PATH="+extraPath+":"+os.Getenv("PATH"))
+	standIns := t.TempDir()
+	for _, name := range machinePrograms {
+		if err := os.WriteFile(filepath.Join(standIns, name), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
+	path := standIns + ":" + os.Getenv("PATH")
+	if extraPath != "" {
+		path = extraPath + ":" + path
+	}
+	cmd := exec.Command("/bin/sh", "-c", step)
+	cmd.Env = append(os.Environ(), "PATH="+path)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("step %q failed: %v (%s)", step, err, out)
 	}
 	return string(out)
+}
+
+// The cleanup steps change the machine. A test runs them with stand-ins only (FCR 4310).
+func TestRunStepNeverReachesTheRealMachine(t *testing.T) {
+	calls := filepath.Join(t.TempDir(), "calls")
+	for _, name := range machinePrograms {
+		fakeProgram(t, name, "echo \""+name+" $*\" >> '"+calls+"'")
+	}
+	// macOS has no timeout. This one drops the duration and runs the rest.
+	fakeProgram(t, "timeout", `shift; exec "$@"`)
+	root := t.TempDir()
+	steps := vmGroupFirewallCleanupSteps(filepath.Join(root, "conf"), filepath.Join(root, "applier"), filepath.Join(root, "units"))
+	for _, step := range append(steps, vmGroupBridgeCleanupSteps(root)...) {
+		runStep(t, step, "")
+		runStep(t, step, t.TempDir())
+	}
+	if raw, err := os.ReadFile(calls); err == nil {
+		t.Errorf("the steps reached programs of the machine:\n%s", raw)
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
 }
 
 func TestVmGroupBridgeCleanupSteps_RemovesOnlyTheRvgUnits(t *testing.T) {
