@@ -1,9 +1,11 @@
 package commons
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -16,27 +18,73 @@ import (
 // machinePrograms are the programs with which the cleanup steps change the machine.
 var machinePrograms = []string{"iptables", "ip6tables", "ip", "systemctl", "networkctl"}
 
-// runStep executes one cleanup step with sh, as Uninstall does. The programs in extraPath come
-// first, and a stand-in that does nothing hides every other machine program.
+// runStep executes one cleanup step and fails the test when stepOutput does.
 func runStep(t *testing.T, step string, extraPath string) string {
 	t.Helper()
-	standIns := t.TempDir()
-	for _, name := range machinePrograms {
-		if err := os.WriteFile(filepath.Join(standIns, name), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+	out, err := stepOutput(t, step, extraPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// stepTools are the programs that a cleanup step may take from the machine. They read, or work on
+// the files that the step names.
+var stepTools = []string{"sh", "timeout", "awk", "cut", "grep", "rm"}
+
+// absoluteProgram finds a program that a step names with its folder, past the PATH of the test.
+var absoluteProgram = regexp.MustCompile(`(^|[^\w./-])/(usr/(local/)?)?s?bin/`)
+
+// hiddenOutput is a redirect that throws output away.
+var hiddenOutput = regexp.MustCompile(`>\s*/dev/null`)
+
+// programNotFound is what sh and timeout print for a program that is not on the PATH.
+var programNotFound = regexp.MustCompile(`not found|failed to run command`)
+
+// stepOutput executes one cleanup step with sh, as Uninstall does. The step finds only the programs
+// in extraPath, a stand-in that does nothing for each machine program, and the step tools. Any other
+// program is an error, also when the step hides it: what goes to /dev/null comes to the output here.
+func stepOutput(t *testing.T, step string, extraPath string) (string, error) {
+	t.Helper()
+	if absoluteProgram.MatchString(step) {
+		return "", fmt.Errorf("step %q names a program with its folder, so no stand-in can take its place", step)
+	}
+	path := t.TempDir()
+	standIn := func(name, script string) {
+		if err := os.WriteFile(filepath.Join(path, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	path := standIns + ":" + os.Getenv("PATH")
+	for _, name := range machinePrograms {
+		standIn(name, "exit 0")
+	}
+	for _, name := range stepTools {
+		tool, err := exec.LookPath(name)
+		if err == nil {
+			err = os.Symlink(tool, filepath.Join(path, name))
+		} else if name == "timeout" {
+			// macOS has no timeout. This one drops the duration and runs the rest.
+			standIn(name, `shift; exec "$@"`)
+			err = nil
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	if extraPath != "" {
 		path = extraPath + ":" + path
 	}
-	cmd := exec.Command("/bin/sh", "-c", step)
-	cmd.Env = append(os.Environ(), "PATH="+path)
+	cmd := exec.Command("/bin/sh", "-c", hiddenOutput.ReplaceAllString(step, ">/dev/stderr"))
+	cmd.Env = append(os.Environ(), "PATH="+path, "LC_ALL=C")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("step %q failed: %v (%s)", step, err, out)
+		return "", fmt.Errorf("step %q failed: %v (%s)", step, err, out)
 	}
-	return string(out)
+	if programNotFound.Match(out) {
+		return "", fmt.Errorf("step %q starts a program that this test does not know. "+
+			"Add it to machinePrograms, or to stepTools when it cannot change the machine: %s", step, out)
+	}
+	return string(out), nil
 }
 
 // The cleanup steps change the machine. A test runs them with stand-ins only (FCR 4310).
@@ -55,6 +103,31 @@ func TestRunStepNeverReachesTheRealMachine(t *testing.T) {
 	}
 	if raw, err := os.ReadFile(calls); err == nil {
 		t.Errorf("the steps reached programs of the machine:\n%s", raw)
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+}
+
+// A step with a program that the test does not know must fail the test, also when the step hides
+// the failure, and must not start the program (FCR 4310).
+func TestStepOutputRefusesAnUnknownProgram(t *testing.T) {
+	calls := filepath.Join(t.TempDir(), "calls")
+	fakeProgram(t, "newtool", "echo \"newtool $*\" >> '"+calls+"'")
+	for _, step := range []string{
+		"newtool run || true",
+		"newtool run 2>/dev/null || true",
+		"timeout 30 newtool run >/dev/null 2>&1 || true",
+		"timeout 30 sh -c 'newtool run 2>/dev/null; ip link show' || true",
+		"for l in $(newtool list 2>/dev/null | cut -d@ -f1); do ip link delete $l; done",
+		"/usr/bin/newtool run 2>/dev/null || true",
+		"timeout 30 sh -c '/usr/local/sbin/newtool run' >/dev/null 2>&1 || true",
+	} {
+		if out, err := stepOutput(t, step, ""); err == nil {
+			t.Errorf("step %q passed with an unknown program, output %q", step, out)
+		}
+	}
+	if raw, err := os.ReadFile(calls); err == nil {
+		t.Errorf("the steps started the unknown program:\n%s", raw)
 	} else if !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
