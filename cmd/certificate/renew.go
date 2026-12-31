@@ -20,8 +20,9 @@ This command will:
   4. Check the new certificate and adopt it in stages (the current
      certificate stays in place when the new one fails a check)
 
-After a successful renewal, restart the agent service within the grace period:
-  sudo systemctl restart runos.service
+The running agent moves its connection to the new certificate by itself, normally
+within a minute. No restart is needed when the service runs this version. While an
+instruction or a terminal session runs on this node, the move waits for its end.
 
 Pass --json for a stable, machine-readable object suitable for scripting.`,
 	Example: `  # Renew the certificate (human-readable progress)

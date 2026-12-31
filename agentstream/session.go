@@ -426,19 +426,22 @@ func refuseOpen(sessionID string, reason string) {
 }
 
 func notifyClosed(sessionID string, reason string, isError bool) {
+	if err := SendToNodeward(closedMessage(sessionID, reason, isError)); err != nil {
+		roslog.E("Could not report a closed session", err, "session", sessionID)
+	}
+}
+
+func closedMessage(sessionID string, reason string, isError bool) *l2sec.FromNodeAgent {
 	payload, err := json.Marshal(StreamClosed{Reason: reason, Error: isError})
 	if err != nil {
 		// Cannot happen for this struct, and a session that cannot say why it ended must still say
 		// that it ended, or the far side waits for ever.
 		payload = []byte(`{"reason":"the session ended and its reason could not be encoded","error":true}`)
 	}
-	msg := &l2sec.FromNodeAgent{
+	return &l2sec.FromNodeAgent{
 		Type:    StreamClosedResponseType,
 		Tag:     sessionID,
 		JsonB64: base64.StdEncoding.EncodeToString(payload),
-	}
-	if err := SendToNodeward(msg); err != nil {
-		roslog.E("Could not report a closed session", err, "session", sessionID)
 	}
 }
 

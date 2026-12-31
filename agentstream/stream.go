@@ -20,28 +20,55 @@ var instructionSlots = make(chan struct{}, numWorkers)
 // instructionTask represents a task to process an instruction
 type instructionTask struct {
 	Instruction *l2sec.ToNodeAgent
+	// answered, when set, runs after the reply was sent or suppressed.
+	answered func()
 }
 
-// StartInstructionStreamHandler initializes the stream handler that processes instructions from Nodeward
-// The returned channel closes after reception stops. Active instructions can finish after it closes.
-func StartInstructionStreamHandler(ctx context.Context, stream l2sec.Nodeward_NodeAgentStreamClient) <-chan struct{} {
-	return startInstructionStreamHandler(ctx, stream, handleInstructionWithSend)
+func (t instructionTask) finish() {
+	if t.answered != nil {
+		t.answered()
+	}
 }
 
-func startInstructionStreamHandler(ctx context.Context, stream l2sec.Nodeward_NodeAgentStreamClient, handle func(*l2sec.ToNodeAgent, func(*l2sec.FromNodeAgent) error) *l2sec.FromNodeAgent) <-chan struct{} {
-	ctx, cancel := context.WithCancel(ctx)
-	send := func(msg *l2sec.FromNodeAgent) error { return sendOnStream(ctx, stream, msg) }
-	done := make(chan struct{})
+// instructionHandler runs one instruction and returns its reply.
+type instructionHandler func(*l2sec.ToNodeAgent, func(*l2sec.FromNodeAgent) error) *l2sec.FromNodeAgent
 
+// StartControlStream starts the stream handler that processes instructions from
+// Nodeward and makes stream the current stream for outbound messages. Done of
+// the result closes after reception stops. Active instructions can finish after
+// it closes.
+func StartControlStream(ctx context.Context, stream l2sec.Nodeward_NodeAgentStreamClient) *ControlStream {
+	return startControlStream(ctx, stream, handleInstructionWithSend)
+}
+
+func startControlStream(ctx context.Context, stream l2sec.Nodeward_NodeAgentStreamClient, handle instructionHandler) *ControlStream {
+	s := newControlStream(ctx, stream, handle)
+	s.state.Store(streamProven)
 	// Set the global stream for outbound messages
-	epoch := setGlobalStream(stream)
+	s.epoch = setGlobalStream(stream)
+	s.run()
+	return s
+}
+
+func newControlStream(ctx context.Context, stream l2sec.Nodeward_NodeAgentStreamClient, handle instructionHandler) *ControlStream {
+	ctx, cancel := context.WithCancel(ctx)
+	return &ControlStream{
+		stream: stream, handle: handle, ctx: ctx, cancel: cancel,
+		done: make(chan struct{}), proven: make(chan struct{}),
+	}
+}
+
+// run starts the workers and the receive loop of s.
+func (s *ControlStream) run() {
+	ctx, cancel, stream, done := s.ctx, s.cancel, s.stream, s.done
+	send := func(msg *l2sec.FromNodeAgent) error { return sendOnStream(ctx, stream, msg) }
 
 	// Create channel for instructions
 	instructionChan := make(chan instructionTask, 20) // Buffer for incoming instructions
 
 	for i := 0; i < numWorkers; i++ {
 		go processInstructions(ctx, i, instructionChan, func(in *l2sec.ToNodeAgent) *l2sec.FromNodeAgent {
-			return handle(in, send)
+			return s.handle(in, send)
 		}, send)
 	}
 
@@ -55,8 +82,14 @@ func startInstructionStreamHandler(ctx context.Context, stream l2sec.Nodeward_No
 			cancel()
 			// Fail requests that wait for a reply on this stream. The reply cannot arrive,
 			// and the reconnect waits for them.
-			epoch.end()
-			CloseAllSessions("the node's connection to RunOS went down")
+			if s.epoch != nil {
+				s.epoch.end()
+			}
+			// The sessions belong to the current stream. The end of a stream that
+			// was replaced, or that never became the current one, leaves them.
+			if s.epoch != nil && !s.replaced.Load() {
+				CloseAllSessions("the node's connection to RunOS went down")
+			}
 		}()
 
 		// Create a channel to receive instructions asynchronously.
@@ -97,9 +130,21 @@ func startInstructionStreamHandler(ctx context.Context, stream l2sec.Nodeward_No
 				}
 				return
 			case err := <-recvErrChan:
+				s.setErr(err)
+				if s.replaced.Load() || s.state.Load() != streamProven {
+					// The server ends a replaced stream, and the caller of a move
+					// reports a stream that did not prove itself.
+					roslog.I("A control stream that is not the current one ended", "reason", err.Error())
+					return
+				}
 				roslog.E("Error receiving instruction", err)
 				return
 			case instruction := <-recvChan:
+				// The first message proves a stream that a move opened.
+				if !s.becomeCurrent() {
+					return
+				}
+
 				// Check if this is a response to an outbound message
 				if HandleInstructionAsResponse(instruction) {
 					// If it was handled as a response, we're done
@@ -117,25 +162,31 @@ func startInstructionStreamHandler(ctx context.Context, stream l2sec.Nodeward_No
 				// HandleSessionFrame returns immediately in every case; see its comment for the
 				// one thing it does wait on and why that wait is the backpressure.
 				if IsSessionFrame(instruction) {
-					HandleSessionFrame(instruction)
+					// The answers of a session go to the current stream, which does
+					// not know a session of a replaced one. The sessions of this
+					// stream ended when it was replaced, so only an open needs an answer.
+					if !s.replaced.Load() {
+						HandleSessionFrame(instruction)
+					} else if instruction.Type == OpenStreamRequestType {
+						_ = send(closedMessage(instruction.Tag, "the node's connection to RunOS moved to a renewed certificate; open it again", true))
+					}
 					continue
 				}
 
 				// Process the instruction in a separate goroutine
+				s.work.Add(1)
 				go func(instruction *l2sec.ToNodeAgent) {
 					// Send the instruction to the worker pool
 					select {
 					case <-ctx.Done():
 						return
-					case instructionChan <- instructionTask{Instruction: instruction}:
+					case instructionChan <- instructionTask{Instruction: instruction, answered: func() { s.work.Add(-1) }}:
 						// Successfully queued the task
 					}
 				}(instruction)
 			}
 		}
 	}()
-
-	return done
 }
 
 // processInstructions runs queued instructions and sends replies through the originating stream.
@@ -183,6 +234,7 @@ func processInstructions(ctx context.Context, workerID int, instructionChan <-ch
 			// 5s timeout).
 			if response == nil {
 				roslog.I("Suppressing ack", "worker_id", workerID, "tag", task.Instruction.Tag, "type", task.Instruction.Type)
+				task.finish()
 				continue
 			}
 
@@ -198,6 +250,7 @@ func processInstructions(ctx context.Context, workerID int, instructionChan <-ch
 					roslog.I("Sent response", "worker_id", workerID, "tag", task.Instruction.Tag)
 				}
 			}
+			task.finish()
 		}
 	}
 }

@@ -413,6 +413,10 @@ func runConnection(rootCtx context.Context, renewal *certrenew.Loop) (shutdown b
 
 	// Establish connection to Nodeward (bounded dial; returns an error instead
 	// of blocking forever or panicking on a transient failure).
+	//
+	// The serial is read before the dial. A renewal between the two gives one
+	// move too many, never one too few.
+	serial := heldSerial()
 	c, closeConn, err := dialNodeward()
 	if err != nil {
 		// An expired certificate is the expired state, not a lost
@@ -423,7 +427,10 @@ func runConnection(rootCtx context.Context, renewal *certrenew.Loop) (shutdown b
 		}
 		return rootCtx.Err() != nil, 0
 	}
-	defer closeConn()
+	// The connection of the current stream; a move to a renewed certificate
+	// changes it.
+	cur := &liveStream{closeConn: closeConn, serial: serial}
+	defer func() { cur.closeConn() }()
 
 	stream, err := c.NodeAgentStream(context.Background())
 	if err != nil {
@@ -431,15 +438,6 @@ func runConnection(rootCtx context.Context, renewal *certrenew.Loop) (shutdown b
 		return rootCtx.Err() != nil, 0
 	}
 	connectedAt := time.Now()
-	// The renewal loop waits for a connected stream before a request. The
-	// signals change no schedule.
-	renewal.NotifyConnected()
-	// The end counts from the end of the stream: the startup work below and
-	// the teardown can each go on for a long time after it. Once per
-	// connection, so a late end never marks the next connection as down.
-	streamEnded := sync.OnceFunc(renewal.NotifyDisconnected)
-	defer streamEnded()
-
 	roslog.D("Stream established, starting services")
 
 	// The far end for interactive sessions (goal 31). Installed BEFORE the stream handler starts,
@@ -449,11 +447,15 @@ func runConnection(rootCtx context.Context, renewal *certrenew.Loop) (shutdown b
 	agentstream.SetDialer(agentstream.DialServiceWebSocket)
 
 	// Start the instruction stream handler.
-	streamDone := agentstream.StartInstructionStreamHandler(connCtx, stream)
-	go func() {
-		<-streamDone
-		streamEnded()
-	}()
+	cur.ControlStream = agentstream.StartControlStream(connCtx, stream)
+
+	// The renewal loop waits for a connected stream before a request. The
+	// signals change no schedule. The end counts from the end of the current
+	// stream: the startup work below and the teardown can each go on for a long
+	// time after it.
+	link := &streamSignal{renewal: renewal}
+	link.up(cur.ControlStream)
+	defer link.close()
 
 	// VPN peer self-heal: re-apply the WireGuard peer table on every (re)connect,
 	// before HAProxy starts (its Kubernetes API backends are the control-plane
@@ -494,24 +496,40 @@ func runConnection(rootCtx context.Context, renewal *certrenew.Loop) (shutdown b
 	roslog.I("All services started, agent running")
 
 	// Wait for any service to finish or for the root context to be cancelled.
+	// Until then the stream moves to a renewed certificate by itself.
+	move := newCertMove()
+	look := time.NewTicker(certLookEvery)
+	defer look.Stop()
 	var reason string
-	select {
-	case <-rootCtx.Done():
-		roslog.I("Shutdown requested, stopping services")
-		reason = "shutdown"
-		shutdown = true
-	case <-streamDone:
-		roslog.I("Instruction stream stopped")
-		reason = "stream_stopped"
-	case <-proxyDone:
-		roslog.I("Kubernetes API proxy stopped")
-		reason = "proxy_stopped"
-	case <-heartbeatDone:
-		roslog.I("Heartbeat manager stopped")
-		reason = "heartbeat_stopped"
-	case <-patchFactsDone:
-		roslog.I("Node patch facts reporter stopped")
-		reason = "patch_facts_stopped"
+	for reason == "" {
+		select {
+		case <-rootCtx.Done():
+			roslog.I("Shutdown requested, stopping services")
+			reason = "shutdown"
+			shutdown = true
+		case <-cur.Done():
+			roslog.I("Instruction stream stopped")
+			reason = "stream_stopped"
+		case <-proxyDone:
+			roslog.I("Kubernetes API proxy stopped")
+			reason = "proxy_stopped"
+		case <-heartbeatDone:
+			roslog.I("Heartbeat manager stopped")
+			reason = "heartbeat_stopped"
+		case <-patchFactsDone:
+			roslog.I("Node patch facts reporter stopped")
+			reason = "patch_facts_stopped"
+		case <-look.C:
+			if next := move.look(connCtx, cur); next != nil {
+				old := cur
+				cur = next
+				link.up(cur.ControlStream)
+				go func() {
+					old.Finish(connCtx)
+					old.closeConn()
+				}()
+			}
+		}
 	}
 	// Measure before the teardown wait, which can add up to 30 s.
 	upFor = time.Since(connectedAt)
@@ -520,7 +538,7 @@ func runConnection(rootCtx context.Context, renewal *certrenew.Loop) (shutdown b
 	connCancel()
 
 	// Wait for a graceful teardown of this connection's services with a timeout.
-	waitConnectionServicesDone(streamDone, proxyDone, heartbeatDone, reason)
+	waitConnectionServicesDone(cur.Done(), proxyDone, heartbeatDone, reason)
 
 	if shutdown {
 		lifecycleLog("Agent stopped")

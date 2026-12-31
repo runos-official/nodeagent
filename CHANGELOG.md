@@ -7,6 +7,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The release pipeline extracts the section matching the pushed tag (`## vX.Y.Z`)
 as the GitHub release notes, so every released version needs a section here.
 
+## v1.10.3
+
+### Fixed
+
+- A renewed node certificate reaches the open connection to RunOS without a restart of the agent. Before, the connection stayed on the old certificate until something else ended it. The agent now opens a second connection with the new certificate and uses it once RunOS answers on it. Until then the old one works on, so a certificate that is refused costs nothing. The agent moves only while no instruction and no terminal session runs. `runos certificate renew` no longer asks for a restart, and `restartRequired` in its `--json` output is now `false`.
+
 ## v1.10.2
 
 ### Added

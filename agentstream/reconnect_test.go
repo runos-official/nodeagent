@@ -26,6 +26,12 @@ func (s *reconnectStream) Recv() (*l2sec.ToNodeAgent, error) {
 func (s *reconnectStream) Send(msg *l2sec.FromNodeAgent) error { s.sent <- msg; return nil }
 func (s *reconnectStream) CloseSend() error                    { return nil }
 
+// startInstructionStreamHandler starts a stream with the given handler and
+// returns the channel that closes at its end.
+func startInstructionStreamHandler(ctx context.Context, stream l2sec.Nodeward_NodeAgentStreamClient, handle instructionHandler) <-chan struct{} {
+	return startControlStream(ctx, stream, handle).Done()
+}
+
 func TestStreamDisconnectDoesNotWaitForActiveInstruction(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -51,7 +57,7 @@ func TestStreamDisconnectDoesNotWaitForActiveInstruction(t *testing.T) {
 		t.Fatal("stream disconnect waits for an active instruction")
 	}
 	next := &reconnectStream{incoming: make(chan *l2sec.ToNodeAgent), sent: make(chan *l2sec.FromNodeAgent, 10)}
-	nextDone := StartInstructionStreamHandler(ctx, next)
+	nextDone := StartControlStream(ctx, next).Done()
 	next.incoming <- &l2sec.ToNodeAgent{Type: "UNKNOWN", Tag: "new-request"}
 	select {
 	case msg := <-next.sent:

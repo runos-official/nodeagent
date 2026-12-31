@@ -811,8 +811,8 @@ func TestManualRenewOutput(t *testing.T) {
 		if _, err := time.Parse(time.RFC3339, got["notAfter"].(string)); err != nil {
 			t.Fatalf("notAfter is not RFC 3339: %v", got)
 		}
-		if r, ok := got["restartRequired"].(bool); !ok || !r {
-			t.Fatalf("restartRequired is not true: %v", got)
+		if r, ok := got["restartRequired"].(bool); !ok || r {
+			t.Fatalf("restartRequired is not false: %v", got)
 		}
 		return got
 	}
@@ -861,8 +861,8 @@ func TestManualRenewOutput(t *testing.T) {
 			"→ Requesting new certificate from Nodeward...",
 			"→ Checking and adopting the new certificate...",
 			"Could not record the renewal in the node log",
-			"sudo systemctl restart runos.service",
-			"You have a 5-minute grace period",
+			"No restart is needed",
+			"There is a 5-minute grace period",
 		} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("output lacks %q:\n%s", want, text)

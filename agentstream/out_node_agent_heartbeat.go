@@ -51,6 +51,11 @@ const heartbeatFailureLimit = maxConsecutiveHeartbeatFailures * heartbeatReplyTi
 // do not end the connection. See keepStream.
 var streamKeptUntil atomic.Int64
 
+// heartbeatUnanswered says that the last heartbeat got no answer. A stream does
+// not move then: the server may be away, or it deletes this node and answers its
+// heartbeats no more.
+var heartbeatUnanswered atomic.Bool
+
 // keepStream keeps the connection open for d although heartbeats fail.
 //
 // Nodeward does not answer the heartbeats of a node from the moment that its
@@ -180,10 +185,12 @@ func StartNodeAgentHeartbeatManager(ctx context.Context) chan struct{} {
 // after too many failures in a row while nothing keeps the stream.
 func runHeartbeats(ctx context.Context, ticks <-chan time.Time, beat func() error) {
 	consecutiveFailures := 0
+	heartbeatUnanswered.Store(false)
 	for {
 		select {
 		case <-ticks:
 			err := beat()
+			heartbeatUnanswered.Store(err != nil)
 			if err == nil {
 				consecutiveFailures = 0
 				continue

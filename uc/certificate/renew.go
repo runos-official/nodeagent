@@ -17,17 +17,17 @@ import (
 )
 
 // RenewalGracePeriod is how long the previously issued certificate keeps working
-// after a renewal, giving the operator time to restart the agent service before
-// the old certificate stops being accepted. Kept here (rather than as bare prose
-// in the success message) so the value the user is told has a single source.
+// for a new connection after a renewal. The running agent moves its open
+// connection to the new certificate in that time. Kept here (rather than as bare
+// prose in the success message) so the value the user is told has a single source.
 const RenewalGracePeriod = 5 * time.Minute
 
 // RenewResult is the stable, machine-readable shape emitted by `runos
 // certificate renew --json` on success. Status is "renewed" or
 // "already_renewed" (another process renewed first; no new request was
 // sent). NotAfter is the live certificate's expiry
-// (RFC3339); RestartRequired is always true because the running agent must be
-// restarted to load the new certificate.
+// (RFC3339); RestartRequired is always false: the running agent moves to the new
+// certificate by itself. The member stays for scripts that read it.
 type RenewResult struct {
 	Status          string `json:"status"`
 	NotAfter        string `json:"notAfter"`
@@ -156,7 +156,7 @@ func renewCertificate(jsonOut bool, d deps, out io.Writer) error {
 		return emitJSON(out, RenewResult{
 			Status:          res.Status,
 			NotAfter:        res.NotAfter.Format(time.RFC3339),
-			RestartRequired: true,
+			RestartRequired: false,
 		})
 	}
 
@@ -165,11 +165,12 @@ func renewCertificate(jsonOut bool, d deps, out io.Writer) error {
 	progress("✓ Certificate Renewal Successful!\n\n")
 	progress("New certificate valid until: %s\n", res.NotAfter.Format(time.RFC3339))
 	progress("New certificates have been written to %s\n\n", certDir())
-	progress("Action Required:\n")
-	progress("  Please restart the node agent service to load the new certificates:\n\n")
-	progress("  sudo systemctl restart runos.service\n\n")
-	progress("ℹ  You have a %s grace period. The old certificate remains\n", formatGrace(RenewalGracePeriod))
-	progress("   valid during this time.\n\n")
+	progress("The running node agent moves its connection to the new certificate by\n")
+	progress("itself, normally within a minute. No restart is needed when the service\n")
+	progress("runs this version. While an instruction or a terminal session runs on\n")
+	progress("this node, the move waits for its end, and the open connection works on.\n\n")
+	progress("ℹ  There is a %s grace period. The old certificate remains\n", formatGrace(RenewalGracePeriod))
+	progress("   valid for a new connection during this time.\n\n")
 
 	return nil
 }

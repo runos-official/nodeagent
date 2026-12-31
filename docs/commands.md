@@ -435,10 +435,11 @@ Renews the node's mTLS certificate by requesting a new one from the Nodeward con
 sudo runos certificate renew
 ```
 
-**Important:** After successful renewal, you **must restart the agent** within 5 minutes:
-```bash
-sudo systemctl restart runos.service
-```
+The running agent moves its connection to the new certificate by itself, normally
+within a minute. No restart is needed when the service runs this version. While an
+instruction or a terminal session runs on the node, the move waits for its end, and
+the open connection works on. The
+log (`runos logs`) says `The control stream uses the renewed certificate now`.
 
 **When to use:**
 - Certificate is expiring soon (check with: `openssl x509 -in /etc/runos/mtls.crt -noout -dates`)
@@ -462,10 +463,7 @@ sudo runos certificate renew
 # 3. Verify new certificate
 openssl x509 -in /etc/runos/mtls.crt -noout -dates
 
-# 4. Restart agent service
-sudo systemctl restart runos.service
-
-# 5. Verify connection
+# 4. Verify connection
 runos status
 ```
 
@@ -478,7 +476,6 @@ runos status
 - Renew certificates 30 days before expiration
 - Test the renewal process in a non-production environment first
 - Monitor certificate expiration dates proactively
-- Always restart the agent after renewal
 
 ---
 
@@ -819,13 +816,10 @@ sudo runos certificate renew
 # 3. Verify new expiration date
 openssl x509 -in /etc/runos/mtls.crt -noout -dates
 
-# 4. Restart the agent (must do within 5 minutes)
-sudo systemctl restart runos.service
-
-# 5. Verify connectivity
+# 4. Verify connectivity
 runos status
 
-# 6. Check logs for any issues
+# 5. Check logs for any issues
 runos logs -n 20
 ```
 
