@@ -22,7 +22,6 @@ var (
 	// placeholderRe is the value in a help text: --token <TOKEN>.
 	placeholderRe = regexp.MustCompile(`^<[A-Z][A-Z_]*>$`)
 	bearerRe      = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+`)
-	userRe        = regexp.MustCompile(`(://[^/\s:@]*):[^/\s@]+@`)
 	pemKeyRe      = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`)
 	kubeadmRe     = regexp.MustCompile(`\b[a-z0-9]{6}\.[a-z0-9]{16}\b`)
 	jwtRe         = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
@@ -47,6 +46,8 @@ var (
 // manifest or an answer never goes to the log, masked or not.
 func Mask(text string) string {
 	text = pemKeyRe.ReplaceAllString(text, masked)
+	// Before the other rules: they can cut an address in the middle.
+	text = maskUserInfo(text, masked)
 	text = bearerRe.ReplaceAllString(text, "${1} "+masked)
 	text = assignRe.ReplaceAllStringFunc(text, func(m string) string {
 		part := assignRe.FindStringSubmatch(m)
@@ -55,7 +56,6 @@ func Mask(text string) string {
 		}
 		return part[1] + masked
 	})
-	text = userRe.ReplaceAllString(text, "${1}:"+masked+"@")
 	text = jwtRe.ReplaceAllString(text, masked)
 	text = kubeadmRe.ReplaceAllString(text, masked)
 	text = runosRe.ReplaceAllString(text, "${1}."+masked)
@@ -176,7 +176,7 @@ func errorText(err error) string {
 	text := err.Error()
 	var failed *url.Error
 	if errors.As(err, &failed) {
-		bare := &url.Error{Op: failed.Op, URL: bareURL(failed.URL), Err: failed.Err}
+		bare := &url.Error{Op: failed.Op, URL: bareURL(replaceUserInfo(failed.URL, "", true)), Err: failed.Err}
 		text = strings.ReplaceAll(text, failed.Error(), bare.Error())
 	}
 	return Mask(text)
