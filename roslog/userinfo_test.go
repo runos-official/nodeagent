@@ -51,6 +51,12 @@ func sharedExamples(check func(text string)) {
 }
 
 func TestSharedExamples(t *testing.T) {
+	const shares = 4 // the list takes minutes with the race check, so more than one core works on it
+	var list []string
+	sharedExamples(func(text string) { list = append(list, text) })
+	if len(list) != 15*13*3*4*4*8 {
+		t.Fatalf("the list has %d texts", len(list))
+	}
 	for name, clean := range map[string]func(string) string{
 		"mask":  Mask,
 		"error": func(text string) string { return errorText(fmt.Errorf("step: %s", text)) },
@@ -58,27 +64,26 @@ func TestSharedExamples(t *testing.T) {
 			return errorText(&url.Error{Op: "Get", URL: text, Err: errors.New("refused")})
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			tried, failed := 0, 0
-			sharedExamples(func(text string) {
-				tried++
-				got := clean(text)
-				for _, part := range []string{first, last, "t0ken"} {
-					if strings.Contains(got, part) {
-						if failed++; failed <= 5 {
-							t.Errorf("%q => %q", text, got)
+		for share := range shares {
+			t.Run(fmt.Sprintf("%s %d", name, share), func(t *testing.T) {
+				t.Parallel()
+				failed := 0
+				for i := share; i < len(list); i += shares {
+					got := clean(list[i])
+					for _, part := range []string{first, last, "t0ken"} {
+						if strings.Contains(got, part) {
+							if failed++; failed <= 5 {
+								t.Errorf("%q => %q", list[i], got)
+							}
+							break
 						}
-						return
 					}
 				}
+				if failed > 0 {
+					t.Errorf("%d of %d texts", failed, len(list)/shares)
+				}
 			})
-			if tried != 15*13*3*4*4*8 {
-				t.Errorf("tried %d texts", tried)
-			}
-			if failed > 0 {
-				t.Errorf("%d of %d texts", failed, tried)
-			}
-		})
+		}
 	}
 }
 
