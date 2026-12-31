@@ -38,8 +38,9 @@ var absoluteProgram = regexp.MustCompile(`(^|[^\w./-])/(usr/(local/)?)?s?bin/`)
 // hiddenOutput is a redirect that throws output away.
 var hiddenOutput = regexp.MustCompile(`>\s*/dev/null`)
 
-// programNotFound is what sh and timeout print for a program that is not on the PATH.
-var programNotFound = regexp.MustCompile(`not found|failed to run command`)
+// programNotFound is what sh and timeout print for a program that is not on the PATH. The timeout of
+// GNU coreutils says "failed to run command", the one of uutils "failed to execute process".
+var programNotFound = regexp.MustCompile(`not found|failed to (run command|execute process)`)
 
 // stepOutput executes one cleanup step with sh, as Uninstall does. The step finds only the programs
 // in extraPath, a stand-in that does nothing for each machine program, and the step tools. Any other
